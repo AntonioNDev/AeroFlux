@@ -2,6 +2,7 @@ import os
 import subprocess
 import sys
 import tkinter as tk
+import math
 from tkinter import filedialog, messagebox, ttk
 
 from formulas.mesh import EXTENSIONS, MeshModel
@@ -85,9 +86,11 @@ class App(tk.Tk):
         self.preset = tk.StringVar(value="Preset")
         self.status = tk.StringVar(value="Import a model to begin")
         self.play_text = tk.StringVar(value="Play")
+        self.results_status = tk.StringVar(value="No simulation results")
 
         self._build_menu()
         self._build_layout()
+        self.length.trace_add("write", self._on_length_changed)
         self._bind_keys()
         self._refresh()
         self.protocol("WM_DELETE_WINDOW", self._close)
@@ -190,9 +193,18 @@ class App(tk.Tk):
         return side
 
     def _add_slider(self, parent, spec):
-        row = SliderRow(parent, spec, on_change=lambda: self.preset.set("Custom"))
+        row = SliderRow(parent, spec, on_change=self._on_slider_changed,)
+        
         row.pack(fill="x", pady=5)
         self.rows[spec.key] = row
+
+    def _on_slider_changed(self):
+        self.preset.set("Custom")
+        self._refresh()
+
+    def _on_length_changed(self, *_args):
+        self._update_model_card()
+        self._refresh()
 
     def _build_stage(self):
         stage = ttk.Frame(self, style="Stage.TFrame")
@@ -232,6 +244,19 @@ class App(tk.Tk):
         inner = ttk.Frame(panel)
         inner.pack(fill="both", expand=True, padx=16, pady=16)
         ttk.Label(inner, text="RESULTS", style="Section.TLabel").pack(anchor="w", pady=(0, 6))
+
+        self.results_indicator = ttk.Label(
+            inner,
+            textvariable=self.results_status,
+            style="Muted.TLabel",
+            wraplength=240,
+            justify="left",
+        )
+
+        self.results_indicator.pack(
+            fill="x",
+            pady=(0, 8),
+        )
 
         grid = ttk.Frame(inner)
         grid.pack(fill="x")
@@ -297,13 +322,26 @@ class App(tk.Tk):
         self._submit("load", self._load_job, path)
         self._progress(0.05, "Loading model")
 
+    def _current_settings(self) -> TestSettings:
+        length = float(self.length.get())
+
+        if not math.isfinite(length) or length <= 0:
+            raise ValueError("Invalid model length")
+
+        values = {key: row.get()
+            for key, row in self.rows.items()
+        }
+
+        values["mesh_detail"] = int(values["mesh_detail"])
+        values["line_count"] = int(values["line_count"])
+
+        return TestSettings(model_length=length,**values,)
+
     def start(self):
         if self.model is None or "run" in self._active or "load" in self._active:
             return
         try:
-            length = float(self.length.get())
-            if length <= 0:
-                raise ValueError
+            settings = self._current_settings()
         except ValueError:
             self.status.set("Model length must be a number above 0")
             return
@@ -312,7 +350,6 @@ class App(tk.Tk):
         values["mesh_detail"] = int(values["mesh_detail"])
         values["line_count"] = int(values["line_count"])
 
-        settings = TestSettings(model_length=length, **values)
         readiness = check_readiness(self.model, settings, diagnostics=self.mesh_diagnostics)
 
         if not readiness.can_run:
@@ -321,7 +358,8 @@ class App(tk.Tk):
                 "\n".join(readiness.errors),
             )
             self.status.set("Simulation blocked: invalid configuration")
-
+            return
+        
         if readiness.warnings:
             proceed = messagebox.askyesno(
                 "Geometry Warnings",
@@ -336,6 +374,8 @@ class App(tk.Tk):
 
         # Existing simulation logic remains unchanged
         self.scene.clear_result()
+        self.result = None
+        self.out_folder = None
         self._reset_results()
         self._submit("run", self._run_job, self.model, settings)
         self._progress(0.0, "Starting")
@@ -347,6 +387,7 @@ class App(tk.Tk):
             row.set(row.spec.default)
         self.preset.set("Preset")
         self.result = None
+        self.out_folder = None
         self._reset_results()
         if self.model is not None:
             self.scene.clear_result()
@@ -356,7 +397,12 @@ class App(tk.Tk):
 
     def save_data(self):
         if self.result is None:
-            return
+            if ("run" in self._active or "load" in self._active or not self._results_are_current()):
+                self.status.set(
+                    "No current results available for export"
+                )
+                return
+        
         path = filedialog.asksaveasfilename(
             title="Save data", defaultextension=".csv", initialfile=self.result.model.name,
             filetypes=[("Per-face table", "*.csv"), ("Summary", "*.json"),
@@ -382,7 +428,7 @@ class App(tk.Tk):
     def _renderer_changed(self):
         if self.renderer.get() != "matlab":
             return
-        if self.out_folder is not None and self.result is not None:
+        if self.out_folder is not None and self._results_are_current() and "run" not in self._active and "load" not in self._active:
             self._submit("matlab", self._matlab_job, self.out_folder / "run.mat", supersede=False)
         else:
             self._submit("matlab", self._matlab_job, None, supersede=False)
@@ -392,6 +438,8 @@ class App(tk.Tk):
         values = PRESETS[self.preset.get()]
         for key, row in self.rows.items():
             row.set(values.get(key, row.spec.default))
+        
+        self._refresh()
 
     # jobs, these run on the worker threads
     def _load_job(self, ctx, path):
@@ -451,7 +499,7 @@ class App(tk.Tk):
                 print(trace, file=sys.stderr)
                 self.progress.configure(value=0)
                 self.status.set(f"{ev.kind} failed")
-                messagebox.showerror("Wind Tunnel", str(exc) or exc.__class__.__name__)
+                messagebox.showerror(f"{APP_NAME} | {APP_STAGE} · {self.model.name}", str(exc) or exc.__class__.__name__)
             else:
                 self.progress.configure(value=0)
         self._refresh()
@@ -469,12 +517,13 @@ class App(tk.Tk):
             self.mesh_diagnostics = diagnostics
 
             self.result = None
+            self.out_folder = None
             self._reset_results()
             self.scene.show_model(preview)
             self._update_model_card()
             self._set_diagnostics(diagnostics)
 
-            self.title(f"Wind Tunnel · {self.model.name}")
+            self.title(f"{APP_NAME} | {APP_STAGE} · {self.model.name}")
             self.status.set("Model loaded, press Start test")
 
         elif kind == "run":
@@ -559,16 +608,60 @@ class App(tk.Tk):
         tight = "watertight" if m.is_watertight else "open mesh"
         self.model_info.configure(text=f"{len(m.faces):,} faces · {tight} · {size} m")
 
+    def _results_are_current(self) -> bool:
+        if self.result is None:
+            return False
+
+        try:
+            return (
+                self.result.settings
+                == self._current_settings()
+            )
+        except ValueError:
+            return False
+        
+    def _update_results_status(self):
+        if "load" in self._active:
+            text = "Loading geometry..."
+            style = "Muted.TLabel"
+
+        elif "run" in self._active:
+            text = "Simulation running..."
+            style = "Muted.TLabel"
+
+        elif self.result is None:
+            text = "No simulation results"
+            style = "Muted.TLabel"
+
+        elif self._results_are_current():
+            text = "Results up to date"
+            style = "Muted.TLabel"
+
+        else:
+            text = "Inputs changed - rerun required"
+            style = "Warn.TLabel"
+
+        self.results_status.set(text)
+        self.results_indicator.configure(style=style)
+
     def _refresh(self):
         running = "run" in self._active
         loading = "load" in self._active
-        ready = self.model is not None and not running and not loading
+
+        busy = running or loading
+        ready = self.model is not None and not busy
+
+        current = (not busy and self._results_are_current())
+        
         self.start_btn.state(["!disabled"] if ready else ["disabled"])
-        self.import_btn.state(["disabled"] if running or loading else ["!disabled"])
-        self.save_btn.state(["!disabled"] if self.result is not None else ["disabled"])
+        self.import_btn.state(["disabled"] if busy else ["!disabled"])
+        self.save_btn.state(["!disabled"] if current else ["disabled"])
+       
         for btn in (self.play_btn, self.replay_btn):
-            btn.state(["!disabled"] if self.result is not None else ["disabled"])
+            btn.state(["!disabled"] if current else ["disabled"])
+        
         self.start_btn.configure(text="Running…" if running else "Start test")
+        self._update_results_status()
 
     def _close(self):
         self.pool.cancel_all()
