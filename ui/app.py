@@ -269,7 +269,7 @@ class App(tk.Tk):
         row.pack(fill="x", padx=14, pady=5)
         ttk.Label(row, textvariable=self.status, style="Stage.TLabel").pack(side="left")
         if self.solver.placeholder:
-            ttk.Label(row, text="Placeholder solver: numbers are not real", style="Stage.TLabel",
+            ttk.Label(row, text="Preview mode | Non-CFD estimates", style="Stage.TLabel",
                       foreground=C["warn"]).pack(side="right")
         return bar
 
