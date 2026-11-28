@@ -17,6 +17,10 @@ from .theme import COLORS as C
 from .widgets import Collapsible, Segmented, SliderRow, Spec, StatCard
 from .worker import JobPool
 
+APP_NAME = "AeroFlux"
+APP_STAGE = "Early Alpha"
+APP_DESCRIPTION = "Virtual Aerothermal Wind Tunnel"
+
 PREVIEW_FACES = 1500
 
 STRENGTH = (
@@ -69,7 +73,7 @@ class App(tk.Tk):
         self._active = {}
         self._polling = False
 
-        self.title("Wind Tunnel")
+        self.title(f"{APP_NAME} | {APP_STAGE}")
         self.geometry("1360x820")
         self.minsize(1240, 740)
         self.fonts = theme.apply(self)
@@ -126,11 +130,16 @@ class App(tk.Tk):
         side = ttk.Frame(self, width=330)
         side.grid_propagate(False)
         side.pack_propagate(False)
+
         inner = ttk.Frame(side)
         inner.pack(fill="both", expand=True, padx=18, pady=16)
 
-        ttk.Label(inner, text="Wind Tunnel", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(inner, text="Aero and thermal test bench", style="Muted.TLabel").pack(anchor="w", pady=(0, 12))
+        branding = ttk.Frame(inner)
+        branding.pack(fill="x")
+
+        ttk.Label(branding, text=APP_NAME, style="Brand.TLabel",).pack(side="left")
+        ttk.Label(branding, text=APP_STAGE.upper(), style="Alpha.TLabel").pack(side="right")
+        ttk.Label(inner, text=APP_DESCRIPTION, style="Muted.TLabel",).pack(anchor="w", pady=(2, 12))
 
         card = tk.Frame(inner, bg=C["card"], highlightthickness=1, highlightbackground=C["line"])
         card.pack(fill="x")
