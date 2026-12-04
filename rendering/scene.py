@@ -12,18 +12,26 @@ from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.art3d import Line3DCollection, Poly3DCollection
 from tkinter import ttk
 
-FPS = 30
+FPS = 40
 DURATION = 4.0
-HEAD = 10
+HEAD = 16
+USE_BLITTING = False
+
 LIGHT = np.array([0.4, -0.5, 0.8]) / np.linalg.norm([0.4, -0.5, 0.8])
 
 FIELDS = {
     "pressure": ("Pressure", "Pa", "viridis"),
     "cp": ("Pressure coefficient", "", "coolwarm"),
-    "wall_temperature": ("Wall temperature", "K", "inferno"),
+    "wall_temperature": ("Wall temperature", "K", "plasma"),
 }
 VIEWS = {"iso": (24, -58), "side": (0, -90), "top": (90, -90), "front": (0, 0)}
 
+def field_normalization(values):
+    lo, hi = float(np.min(values)), float(np.max(values))
+    if lo == hi:
+        padding = max(abs(lo) * 1e-6, 1e-9)
+        return Normalize(vmin=lo - padding, vmax=hi+padding)
+    return Normalize(vmin=lo, vmax=hi)
 
 class SceneView(ttk.Frame):
     def __init__(self, parent, colors: dict, on_play_state=None):
@@ -51,7 +59,7 @@ class SceneView(ttk.Frame):
         self.canvas.mpl_connect("draw_event", self._on_draw)
         self.canvas.mpl_connect("scroll_event", self._on_scroll)
 
-        self.hud = self.fig.text(0.02, 0.96, "", color=colors["muted"], fontsize=9, va="top")
+        self.hud = self.fig.text(0.025, 0.96, "", color=colors["text"], fontsize=10, fontweight="normal", va="top")
         self.hint = self.fig.text(0.45, 0.5, "", color=colors["muted"], fontsize=12, ha="center")
         self._style_axes()
         self.clear()
@@ -112,8 +120,8 @@ class SceneView(ttk.Frame):
         self._paint(self.field)
 
         first = [line[:2] for line in lines]
-        self.tail = Line3DCollection(first, colors=self.c["flow"], linewidths=0.8, alpha=0.35)
-        self.head = Line3DCollection(first, colors=self.c["flow_hot"], linewidths=1.6, alpha=0.95)
+        self.tail = Line3DCollection(first, colors=self.c["flow"], linewidths=0.7, alpha=0.28, antialiaseds=True)
+        self.head = Line3DCollection(first, colors=self.c["flow_hot"], linewidths=1.4, alpha=0.95, antialiaseds=True)
         for art in (self.tail, self.head):
             self.ax.add_collection3d(art)
         self._animated = [self.tail, self.head]
@@ -141,13 +149,13 @@ class SceneView(ttk.Frame):
             return
         if self._timer is not None:
             self._stop_timer()
-            self._set_animated(False)
+            self._set_animated(USE_BLITTING)
             self.on_play_state(False)
             self._redraw()
         elif self._frame >= self.result.streamlines.shape[1] - 1:
             self.replay()
         else:
-            self._set_animated(True)
+            self._set_animated(USE_BLITTING)
             self._start_timer()
 
     def replay(self):
@@ -158,7 +166,7 @@ class SceneView(ttk.Frame):
         self._stride = max(1, ceil(steps / (FPS * DURATION)))
         self._frame = 0
         self._apply_frame()
-        self._set_animated(True)
+        self._set_animated(USE_BLITTING)
         self.canvas.draw()
         self._start_timer()
 
@@ -169,9 +177,9 @@ class SceneView(ttk.Frame):
 
     def _paint(self, field):
         mesh = self.mesh
-        shade = 0.45 + 0.55 * np.abs(mesh.face_normals @ LIGHT)
+        shade = 0.70 + 0.30 * np.abs(mesh.face_normals @ LIGHT)
         if field is None or self.result is None:
-            base = np.array([0.55, 0.64, 0.78])
+            base = np.array([0.65, 0.72, 0.84])
             colors = np.clip(base[None, :] * shade[:, None], 0, 1)
             colors = np.column_stack([colors, np.ones(len(colors))])
             self.cax.set_visible(False)
@@ -181,17 +189,23 @@ class SceneView(ttk.Frame):
             lo, hi = float(values.min()), float(values.max())
             if hi - lo < 1e-9:
                 hi = lo + 1.0
-            norm = Normalize(lo, hi)
+            norm = field_normalization(values)
             cmap = matplotlib.colormaps[cmap_name]
             colors = cmap(norm(values))
-            colors[:, :3] *= (0.6 + 0.4 * shade)[:, None]
+            #colors[:, :3] *= (0.6 + 0.4 * shade)[:, None]
             self.cax.clear()
             self._style_axes()
             self.cax.set_visible(True)
             bar = self.fig.colorbar(cm.ScalarMappable(norm, cmap), cax=self.cax)
             bar.outline.set_visible(False)
+
+            if values.min() == values.max():
+                bar.set_ticks([float(values.min())])
+
             bar.ax.tick_params(colors=self.c["muted"], labelsize=8, length=2)
-            self.hud.set_text(f"{self.mesh.name}  ·  {title}" + (f" ({unit})" if unit else ""))
+            field_lebel = (f"{title} [{unit}]" if unit else title)
+            self.hud.set_text(f"{self.mesh.name} · {field_lebel} · Solver:{self.result.solver}")
+        
         self._poly.set_facecolor(colors)
         self._poly.set_edgecolor("none")
 
@@ -257,8 +271,13 @@ class SceneView(ttk.Frame):
         last = self.result.streamlines.shape[1] - 1
         self._frame = min(self._frame + self._stride, last)
         self._apply_frame()
-        if self._bg is None:
+
+        if not USE_BLITTING:
             self.canvas.draw()
+
+        elif self._bg is None:
+            self.canvas.draw()
+
         else:
             self.canvas.restore_region(self._bg)
             self._draw_animated()

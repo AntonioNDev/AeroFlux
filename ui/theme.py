@@ -2,18 +2,18 @@ from tkinter import font as tkfont
 from tkinter import ttk
 
 COLORS = {
-    "bg": "#101216",
-    "panel": "#171a20",
-    "card": "#1e222a",
-    "line": "#2a2f39",
-    "text": "#e8ebf1",
-    "muted": "#8d95a5",
-    "accent": "#4f8cff",
-    "accent_hover": "#6a9fff",
-    "warn": "#f0b44c",
-    "danger": "#ff6b6b",
-    "flow": "#7fd0ff",
-    "flow_hot": "#e6f6ff",
+      "bg": "#101216",
+      "panel": "#171a20",
+      "card": "#1e222a",
+      "line": "#2a2f39",
+      "text": "#e8ebf1",
+      "muted": "#8d95a5",
+      "accent": "#4f8cff",
+      "accent_hover": "#6a9fff",
+      "warn": "#f0b44c",
+      "danger": "#ff6b6b",
+      "flow": "#38bdf8",
+      "flow_hot": "#cffafe",
 }
 
 FAMILIES = ("Segoe UI", "SF Pro Text", "Helvetica Neue", "Inter", "Ubuntu", "DejaVu Sans")
