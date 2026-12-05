@@ -3,9 +3,11 @@ from datetime import datetime
 from pathlib import Path
 
 import numpy as np
+import csv
 from scipy.io import savemat
 
 from formulas.pipeline import TestResult
+from formulas.provenance import result_provenance
 
 OUTPUT_DIR = Path(__file__).resolve().parent.parent / "output"
 
@@ -38,6 +40,7 @@ def write_mat(result: TestResult, path) -> None:
         "streamlines": result.streamlines,
         "summary": {**result.summary, "model": model.name},
         "settings": result.settings.as_dict(),
+        "provenance": result_provenance(result),
     })
 
 
@@ -45,6 +48,7 @@ def write_json(result: TestResult, path) -> None:
     body = {
         "model": result.model.name,
         "solver": result.solver,
+        "provenance": result_provenance(result),
         "settings": result.settings.as_dict(),
         "summary": result.summary,
         "advice": result.advice,
@@ -54,9 +58,33 @@ def write_json(result: TestResult, path) -> None:
 
 def write_csv(result: TestResult, path) -> None:
     m = result.model
+
     table = np.column_stack([
-        np.arange(len(m.faces)), m.face_centroids, m.face_areas,
-        result.pressure, result.cp, result.wall_temperature,
+        np.arange(len(m.faces)),
+        m.face_centroids,
+        m.face_areas,
+        result.pressure,
+        result.cp,
+        result.wall_temperature,
     ])
-    header = "face,x,y,z,area_m2,pressure_pa,cp,wall_temperature_k"
-    np.savetxt(path, table, delimiter=",", header=header, comments="", fmt="%.6g")
+
+    metadata = result_provenance(result)
+
+    header = [
+        "face",
+        "x",
+        "y",
+        "z",
+        "area_m2",
+        "pressure_pa",
+        "cp",
+        "wall_temperature_k",
+    ]
+
+    with Path(path).open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.writer(stream)
+
+        writer.writerow(header + list(metadata))
+
+        for row in table: 
+            writer.writerow([f"{value:.6g}" for value in row] + list(metadata.values()))

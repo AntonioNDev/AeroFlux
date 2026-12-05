@@ -1,6 +1,7 @@
 import tkinter as tk
 from dataclasses import dataclass
 from tkinter import ttk
+from math import isfinite
 
 from .theme import COLORS as C
 
@@ -65,11 +66,19 @@ class SliderRow(tk.Frame):
 
     def _from_entry(self, _event=None):
         try:
-            value = self._snap(float(self.text.get().replace(",", "")))
+            raw = float(self.text.get().replace(",", ""))
+
+            if not isfinite(raw):
+                raise ValueError("Non-finite slider value")
+
+            value = self._snap(raw)
+
         except ValueError:
             value = self._value
+
         changed = value != self._value
         self.set(value)
+
         if changed:
             self._notify()
 

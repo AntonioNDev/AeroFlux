@@ -3,6 +3,7 @@ import subprocess
 import sys
 import tkinter as tk
 import math
+import traceback
 from tkinter import filedialog, messagebox, ttk
 
 from formulas.mesh import EXTENSIONS, MeshModel
@@ -23,10 +24,11 @@ APP_STAGE = "Early Alpha"
 APP_DESCRIPTION = "Virtual Aerothermal Wind Tunnel"
 
 PREVIEW_FACES = 1500
+POLL_INTERVAL_MS = 50
 
 STRENGTH = (
     Spec("speed", "Airspeed", "m/s", 10, 2000, 120, 5, "{:,.0f}"),
-    Spec("altitude", "Altitude", "m", 0, 30000, 0, 100, "{:,.0f}"),
+    Spec("altitude", "Altitude", "m", 0, 20000, 0, 100, "{:,.0f}"),
     Spec("angle_of_attack", "Angle of attack", "°", -30, 30, 0, 0.5, "{:.1f}"),
     Spec("sideslip", "Sideslip", "°", -30, 30, 0, 0.5, "{:.1f}"),
     Spec("turbulence", "Turbulence", "×", 0, 2, 1, 0.05, "{:.2f}"),
@@ -68,6 +70,7 @@ class App(tk.Tk):
         self.matlab = MatlabView()
         self.pool = JobPool(workers=2)
         self.model = None
+        self._preview = None
         self.mesh_diagnostics = None
         self.result = None
         self.out_folder = None
@@ -118,8 +121,12 @@ class App(tk.Tk):
         self.bind("<space>", lambda e: self._space(e))
 
     def _space(self, event):
-        if not isinstance(event.widget, (ttk.Entry, ttk.Combobox)):
+        if not isinstance(event.widget, (ttk.Entry, ttk.Combobox, tk.Entry, tk.Text, ttk.Button, ttk.Checkbutton, ttk.Radiobutton, ttk.Scale)):
+            return
+
+        if not self.play_btn.instate(["disabled"]):
             self.scene.toggle()
+            return "break"
 
     def _build_layout(self):
         self.columnconfigure(1, weight=1)
@@ -302,8 +309,9 @@ class App(tk.Tk):
         row = tk.Frame(bar, bg=C["bg"])
         row.pack(fill="x", padx=14, pady=5)
         ttk.Label(row, textvariable=self.status, style="Stage.TLabel").pack(side="left")
+        
         if self.solver.placeholder:
-            ttk.Label(row, text="Preview mode | Non-CFD estimates", style="Stage.TLabel",
+            ttk.Label(row, text="Preview mode | Non-CFD estimates", style="SolverWarning.TLabel",
                       foreground=C["warn"]).pack(side="right")
         return bar
 
@@ -345,10 +353,6 @@ class App(tk.Tk):
         except ValueError:
             self.status.set("Model length must be a number above 0")
             return
-        
-        values = {key: row.get() for key, row in self.rows.items()}
-        values["mesh_detail"] = int(values["mesh_detail"])
-        values["line_count"] = int(values["line_count"])
 
         readiness = check_readiness(self.model, settings, diagnostics=self.mesh_diagnostics)
 
@@ -396,24 +400,36 @@ class App(tk.Tk):
         self._refresh()
 
     def save_data(self):
-        if self.result is None:
-            if ("run" in self._active or "load" in self._active or not self._results_are_current()):
-                self.status.set(
-                    "No current results available for export"
-                )
-                return
+        if not self._can_export():
+            self.status.set("No current results available for export.")
+            return
+
+        result = self.result
         
         path = filedialog.asksaveasfilename(
-            title="Save data", defaultextension=".csv", initialfile=self.result.model.name,
-            filetypes=[("Per-face table", "*.csv"), ("Summary", "*.json"),
-                       ("MATLAB data", "*.mat"), ("View screenshot", "*.png")])
+            title="Save data",
+            defaultextension=".csv",
+            initialfile=self.result.model.name,
+            filetypes=[
+                ("CSV table", "*.csv"),
+                ("JSON summary", "*.json"),
+                ("MATLAB data", "*.mat"),
+                ("View screenshot", "*.png"),
+            ],
+        )
+
         if not path:
             return
+        
+        if self.result is not result or not self._can_export():
+            self.status.set("Results changed during export selection")
+            return
+        
         if path.lower().endswith(".png"):
             self.scene.snapshot(path)
             self.status.set(f"Saved {os.path.basename(path)}")
         else:
-            self._submit("save", self._save_job, self.result, path, supersede=False)
+            self._submit("save", self._save_job, result, path, supersede=False)
 
     def open_output(self):
         target = self.out_folder or OUTPUT_DIR
@@ -476,7 +492,7 @@ class App(tk.Tk):
             self.matlab.show(mat_file)
         return mat_file
 
-    # tk thread
+    #tk thread
     def _submit(self, kind, fn, *args, supersede=True):
         self._active[kind] = self.pool.submit(kind, fn, *args, supersede=supersede)
         self._refresh()
@@ -485,28 +501,44 @@ class App(tk.Tk):
             self.after(40, self._poll)
 
     def _poll(self):
-        for ev in self.pool.drain():
-            if self._active.get(ev.kind) != ev.ticket:
-                continue
-            if ev.type == "progress":
-                self._progress(*ev.payload)
-                continue
-            del self._active[ev.kind]
-            if ev.type == "done":
-                self._finished(ev.kind, ev.payload)
-            elif ev.type == "error":
-                exc, trace = ev.payload
-                print(trace, file=sys.stderr)
-                self.progress.configure(value=0)
-                self.status.set(f"{ev.kind} failed")
-                messagebox.showerror(f"{APP_NAME} | {APP_STAGE} · {self.model.name}", str(exc) or exc.__class__.__name__)
-            else:
-                self.progress.configure(value=0)
-        self._refresh()
-        if self._active:
-            self.after(40, self._poll)
-        else:
-            self._polling = False
+        """
+            Nested §finally§ blocks ensures that if processing one 
+            event fails, we still restore the polling lifecycle.
+        """
+        try:
+            for ev in self.pool.drain():
+                if self._active.get(ev.kind) != ev.ticket:
+                    continue
+                if ev.type == "progress":
+                    self._progress(*ev.payload)
+                    continue
+
+                del self._active[ev.kind]
+
+                if ev.type == "done":
+                    try:
+                        self._finished(ev.kind, ev.payload)
+
+                    except Exception as exc:
+                        traceback.print_exc()
+                        self._recover_completion(ev.kind)
+                        self._report_job_error(ev.kind, exc)
+                
+                elif ev.type == "error":
+                    exc, trace = ev.payload
+                    print(trace, file=sys.stderr)
+                    self._report_job_error(ev.kind, exc)
+
+                else:
+                    self.progress.configure(value=0)
+        finally:
+            try:
+                self._refresh()
+            finally:
+                if self._active:
+                    self.after(POLL_INTERVAL_MS, self._poll)
+                else:
+                    self._polling = False
 
     def _finished(self, kind, value):
         self.progress.configure(value=100 if kind in ("load", "run") else 0)
@@ -514,6 +546,7 @@ class App(tk.Tk):
         if kind == "load":
             self.model, preview, diagnostics = value
 
+            self._preview = preview
             self.mesh_diagnostics = diagnostics
 
             self.result = None
@@ -528,15 +561,55 @@ class App(tk.Tk):
 
         elif kind == "run":
             self.result, self.out_folder = value
-            self.scene.show_result(self.result)
+            self.scene.show_result(self.result, autoplay=self._results_are_current())
             self._show_results(self.result)
+
             self.status.set(f"Done in {self.result.elapsed:.2f} s · saved to {self.out_folder.name}")
-            if self.renderer.get() == "matlab":
+            if self.renderer.get() == "matlab" and self._can_export():
                 self._submit("matlab", self._matlab_job, self.out_folder / "run.mat", supersede=False)
+        
         elif kind == "save":
             self.status.set(f"Saved {os.path.basename(value)}")
         elif kind == "matlab":
             self.status.set("MATLAB ready" if value is None else "Opened in MATLAB")
+
+    def _report_job_error(self, kind, exc):
+        self.progress.configure(value=0)
+        self.status.set(f"{kind} failed")
+        messagebox.showerror(f"{APP_NAME} | {kind.capitalize()} failed", str(exc) or exc.__class__.__name__,)
+
+    def _recover_completion(self, kind):
+        if kind not in ("load", "run"):
+            return
+
+        self.result = None
+        self.out_folder = None
+
+        self._reset_results()
+
+        if kind == "load":
+            self.model = None
+            self._preview = None
+            self.mesh_diagnostics = None
+
+            self.model_name.configure(text="No model")
+
+            self.model_info.configure(text="Import an stl, obj, ply or off file")
+
+            self._set_diagnostics(None)
+
+            self.title(f"{APP_NAME} | {APP_STAGE}")
+
+        try:
+            if self._preview is not None:
+                self.scene.show_model(self._preview, keep_view=True,)
+            else:
+                self.scene.clear()
+
+        except Exception:
+            traceback.print_exc()
+            self.scene.clear()
+
 
     def _progress(self, fraction, message):
         self.progress.configure(value=fraction * 100)
@@ -560,7 +633,7 @@ class App(tk.Tk):
         if lines:
             self.advice.insert("1.0", "\n\n".join(lines))
         else:
-            self.advice.insert("1.0", "No advisor connected yet.")
+            self.advice.insert("1.0", "") # Label for the Advisor
         self.advice.configure(state="disabled")
 
     def _set_diagnostics(self, report):
@@ -620,6 +693,9 @@ class App(tk.Tk):
         except ValueError:
             return False
         
+    def _can_export(self):
+        return ("run" not in self._active and "load" not in self._active and self._results_are_current())
+        
     def _update_results_status(self):
         if "load" in self._active:
             text = "Loading geometry..."
@@ -651,19 +727,26 @@ class App(tk.Tk):
         busy = running or loading
         ready = self.model is not None and not busy
 
-        current = (not busy and self._results_are_current())
+        current = self._can_export()
+
+        if not current:
+            self.scene.pause()
+
+        playable = current and self.scene.has_flow
         
         self.start_btn.state(["!disabled"] if ready else ["disabled"])
         self.import_btn.state(["disabled"] if busy else ["!disabled"])
         self.save_btn.state(["!disabled"] if current else ["disabled"])
        
         for btn in (self.play_btn, self.replay_btn):
-            btn.state(["!disabled"] if current else ["disabled"])
+            btn.state(["!disabled"] if playable else ["disabled"])
         
         self.start_btn.configure(text="Running…" if running else "Start test")
         self._update_results_status()
 
     def _close(self):
+        self.scene.pause()
+        
         self.pool.cancel_all()
         self.pool.shutdown()
         self.matlab.close()

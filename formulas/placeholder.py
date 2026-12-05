@@ -1,8 +1,7 @@
 """Stand-in solver so the UI has something to show. The numbers mean nothing.
 Delete it once your own Solver subclass is wired up in main.py."""
 
-from math import exp, sqrt
-
+from .atmosphere import calculate_atmosphere
 import numpy as np
 
 from .mesh import MeshModel
@@ -17,10 +16,16 @@ class PlaceholderSolver(Solver):
 
     def run(self, model: MeshModel, s: TestSettings, progress: Progress) -> TestResult:
         progress(0.15, "Atmosphere")
-        temp = 288.15 - 0.0065 * min(s.altitude, 11000.0)
-        rho = 1.225 * exp(-s.altitude / 8500.0)
-        pressure0 = rho * 287.05 * temp
-        mach = s.speed / sqrt(1.4 * 287.05 * temp)
+        if s.speed <= 0:
+            raise ValueError("Preview solver requires positive airflow speed.")
+
+        atmosphere = calculate_atmosphere(s.altitude, s.speed)
+
+        temp = atmosphere.temperature_k
+        rho = atmosphere.density_kg_m3
+        pressure0 = atmosphere.pressure_pa
+        mach = atmosphere.mach
+
         q = 0.5 * rho * s.speed**2
 
         progress(0.35, "Surface pressure")

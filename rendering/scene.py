@@ -2,8 +2,6 @@ from math import ceil
 
 import matplotlib
 
-matplotlib.use("TkAgg")
-
 import numpy as np
 from matplotlib import cm
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
@@ -11,11 +9,13 @@ from matplotlib.colors import Normalize
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.art3d import Line3DCollection, Poly3DCollection
 from tkinter import ttk
+from time import perf_counter
+from formulas.provenance import result_provenance
 
-FPS = 40
+FPS = 30
 DURATION = 4.0
 HEAD = 16
-USE_BLITTING = False
+USE_BLITTING = True
 
 LIGHT = np.array([0.4, -0.5, 0.8]) / np.linalg.norm([0.4, -0.5, 0.8])
 
@@ -33,6 +33,10 @@ def field_normalization(values):
         return Normalize(vmin=lo - padding, vmax=hi+padding)
     return Normalize(vmin=lo, vmax=hi)
 
+def animation_frame(elapsed, last, duratin=DURATION):
+    """Sample infex based on playback time"""
+    return min(last, max(0, int(last * elapsed / duratin)))
+
 class SceneView(ttk.Frame):
     def __init__(self, parent, colors: dict, on_play_state=None):
         super().__init__(parent)
@@ -48,6 +52,9 @@ class SceneView(ttk.Frame):
         self._timer = None
         self._bg = None
         self._frame = 0
+        self._elapsed = 0.0
+        self._started_at = None
+        self._bg_view = None
         self._animated = []
 
         self.fig = Figure(facecolor=colors["bg"])
@@ -81,6 +88,7 @@ class SceneView(ttk.Frame):
         self.hud.set_text("")
         self.hint.set_text("Import a model to begin")
         self.canvas.draw_idle()
+        self.on_play_state(False)
 
     def clear_result(self):
         self._stop_timer()
@@ -104,28 +112,77 @@ class SceneView(ttk.Frame):
         self.canvas.draw_idle()
         self.on_play_state(False)
 
-    def show_result(self, result):
+    @property
+    def has_flow(self):
+        return (self.result is not None
+            and self.result.streamlines.ndim == 3
+            and self.result.streamlines.shape[0] > 0
+            and self.result.streamlines.shape[1] > 1)
+
+    def show_result(self, result, autoplay=True):
         self._stop_timer()
         self._drop_artists()
+
         self.result = result
         self.mesh = result.model
         self.hint.set_text("")
 
         lines = result.streamlines
-        low = np.minimum(result.model.bounds[0], lines.reshape(-1, 3).min(axis=0))
-        high = np.maximum(result.model.bounds[1], lines.reshape(-1, 3).max(axis=0))
-        self._set_bounds(np.array([low, high]))
+        bounds = result.model.bounds
+
+        if self.has_flow:
+            bounds = np.array([
+                np.minimum(
+                    bounds[0],
+                    lines.reshape(-1, 3).min(axis=0),
+                ),
+                np.maximum(
+                    bounds[1],
+                    lines.reshape(-1, 3).max(axis=0),
+                ),
+            ])
+
+        self._set_bounds(bounds)
 
         self._poly = self._make_poly(result.model)
         self._paint(self.field)
 
+        if not self.has_flow:
+            self.on_play_state(False)
+            self._redraw()
+            return
+
         first = [line[:2] for line in lines]
-        self.tail = Line3DCollection(first, colors=self.c["flow"], linewidths=0.7, alpha=0.28, antialiaseds=True)
-        self.head = Line3DCollection(first, colors=self.c["flow_hot"], linewidths=1.4, alpha=0.95, antialiaseds=True)
+
+        self.tail = Line3DCollection(
+            first,
+            colors=self.c["flow"],
+            linewidths=0.7,
+            alpha=0.28,
+            antialiaseds=True,
+        )
+
+        self.head = Line3DCollection(
+            first,
+            colors=self.c["flow_hot"],
+            linewidths=1.4,
+            alpha=0.95,
+            antialiaseds=True,
+        )
+
         for art in (self.tail, self.head):
             self.ax.add_collection3d(art)
+
         self._animated = [self.tail, self.head]
-        self.replay()
+
+        if autoplay:
+            self.replay()
+        else:
+            self._frame = lines.shape[1] - 1
+            self._elapsed = DURATION
+            self._apply_frame()
+            self.on_play_state(False)
+            self._redraw()
 
     def set_field(self, key):
         self.field = key
@@ -142,31 +199,54 @@ class SceneView(ttk.Frame):
         self._redraw()
 
     def snapshot(self, path):
-        self.fig.savefig(path, dpi=160, facecolor=self.fig.get_facecolor())
+        animated = bool(self._animated and self._animated[0].get_animated())
+        self._set_animated(False)
+
+        try:
+            self.fig.savefig(path, dpi=160, facecolor=self.fig.get_facecolor())
+
+        finally:
+            self._set_animated(animated)
+            self._redraw()
+
+    def pause(self):
+        if self._timer is None:
+            return
+
+        self._stop_timer()
+        self._set_animated(False)
+        self.on_play_state(False)
+        self._redraw()
 
     def toggle(self):
-        if self.result is None:
+        if not self.has_flow:
             return
+
         if self._timer is not None:
-            self._stop_timer()
-            self._set_animated(USE_BLITTING)
-            self.on_play_state(False)
-            self._redraw()
+            self.pause()
+
         elif self._frame >= self.result.streamlines.shape[1] - 1:
             self.replay()
+
         else:
             self._set_animated(USE_BLITTING)
+            self._bg = None
             self._start_timer()
 
     def replay(self):
-        if self.result is None:
+        if not self.has_flow:
             return
+
         self._stop_timer()
-        steps = self.result.streamlines.shape[1]
-        self._stride = max(1, ceil(steps / (FPS * DURATION)))
+
         self._frame = 0
+        self._elapsed = 0.0
+
         self._apply_frame()
         self._set_animated(USE_BLITTING)
+
+        self._bg = None
+
         self.canvas.draw()
         self._start_timer()
 
@@ -186,13 +266,9 @@ class SceneView(ttk.Frame):
         else:
             title, unit, cmap_name = FIELDS[field]
             values = getattr(self.result, field)
-            lo, hi = float(values.min()), float(values.max())
-            if hi - lo < 1e-9:
-                hi = lo + 1.0
             norm = field_normalization(values)
             cmap = matplotlib.colormaps[cmap_name]
             colors = cmap(norm(values))
-            #colors[:, :3] *= (0.6 + 0.4 * shade)[:, None]
             self.cax.clear()
             self._style_axes()
             self.cax.set_visible(True)
@@ -204,7 +280,10 @@ class SceneView(ttk.Frame):
 
             bar.ax.tick_params(colors=self.c["muted"], labelsize=8, length=2)
             field_lebel = (f"{title} [{unit}]" if unit else title)
-            self.hud.set_text(f"{self.mesh.name} · {field_lebel} · Solver:{self.result.solver}")
+
+            meta = result_provenance(self.result)
+
+            self.hud.set_text(f"{self.mesh.name} · {field_lebel} · Solver:{self.result.solver} - {meta['notice']}")
         
         self._poly.set_facecolor(colors)
         self._poly.set_edgecolor("none")
@@ -240,13 +319,18 @@ class SceneView(ttk.Frame):
             art.set_animated(flag)
 
     def _start_timer(self):
+        self._started_at = perf_counter() - self._elapsed
+
         self.on_play_state(True)
-        self._timer = self.after(int(1000 / FPS), self._tick)
+
+        self._timer = self.after(max(1, int(1000 / FPS)), self._tick)
 
     def _stop_timer(self):
         if self._timer is not None:
             self.after_cancel(self._timer)
             self._timer = None
+
+        self._started_at = None
 
     def _apply_frame(self):
         lines = self.result.streamlines
@@ -259,23 +343,39 @@ class SceneView(ttk.Frame):
             art.do_3d_projection()
             self.ax.draw_artist(art)
 
+    def _view_signature(self):
+        return (
+            self.ax.elev,
+            self.ax.azim,
+            self.ax.roll,
+            self.ax.get_xlim(),
+            self.ax.get_ylim(),
+            self.ax.get_zlim(),
+            tuple(self.fig.bbox.bounds),
+            tuple(self.ax.bbox.bounds),
+        )
+
     def _on_draw(self, _event):
         if self._animated and self._animated[0].get_animated():
             self._bg = self.canvas.copy_from_bbox(self.fig.bbox)
+            self._bg_view = self._view_signature()
             self._draw_animated()
 
     def _tick(self):
         self._timer = None
-        if self.result is None:
+
+        if not self.has_flow or self._started_at is None:
             return
+
+        now = perf_counter()
+
         last = self.result.streamlines.shape[1] - 1
-        self._frame = min(self._frame + self._stride, last)
+        self._elapsed = min(DURATION, max(0.0, now - self._started_at))
+
+        self._frame = animation_frame(self._elapsed, last)
         self._apply_frame()
 
-        if not USE_BLITTING:
-            self.canvas.draw()
-
-        elif self._bg is None:
+        if not USE_BLITTING or self._bg is None or self._bg_view != self._view_signature():
             self.canvas.draw()
 
         else:
@@ -283,12 +383,29 @@ class SceneView(ttk.Frame):
             self._draw_animated()
             self.canvas.blit(self.fig.bbox)
 
+
         if self._frame < last:
-            self._timer = self.after(int(1000 / FPS), self._tick)
+            delay = max(1, ceil(1000 / FPS - (perf_counter() - now) * 1000))
+            self._timer = self.after(delay, self._tick)
+
         elif self.loop:
-            self._frame = 0
-            self._timer = self.after(400, self._tick)
+            self._started_at = None
+            self._timer = self.after(400, self._finish_loop_delay)
+
+        else:
+            self._started_at = None
+            self._set_animated(False)
+            self._redraw()
+            self.on_play_state(False)
+
+    def _finish_loop_delay(self):
+        self._timer = None
+
+        if self.loop:
+            self.replay()
+
         else:
             self._set_animated(False)
             self._redraw()
             self.on_play_state(False)
+

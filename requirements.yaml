@@ -9,6 +9,7 @@ dependencies:
   - trimesh
   - networkx
   - pillow
+  - pytest
   - pip
   - pip:
     - fast-simplification

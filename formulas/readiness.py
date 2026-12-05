@@ -54,7 +54,7 @@ def validate_settings(settings: TestSettings) -> ReadinessReport:
 
     numeric_rules = [
         ("speed", "Airspeed", 0.0),
-        ("altitude", "Altitude", None),
+        ("altitude", "Altitude", 0.0),
         ("angle_of_attack", "Angle of attack", None),
         ("sideslip", "Sideslip", None),
         ("turbulence", "Turbulence", 0.0),
