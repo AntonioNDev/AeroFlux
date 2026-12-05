@@ -1,0 +1,87 @@
+import numpy as np
+import pytest
+from dataclasses import replace
+from formulas.pipeline import TestSettings as Settings
+from rendering.scene import animation_frame, field_normalization
+from types import SimpleNamespace
+from ui.app import App
+from ui.worker import Event
+from unittest.mock import Mock
+
+
+# Stale results and export protection
+@pytest.mark.parametrize('key,value', [
+    ('speed', 630),
+    ('altitude', 10000),
+    ('angle_of_attack', 10),
+    ('sideslip', 5),
+    ('turbulence', 1.5),
+    ('thermal_weight', 2),
+    ('model_length', 8),
+    ('mesh_detail', 2000),
+    ('line_count', 10),
+])
+def test_freshness_all_settings(key, value):
+    initial = Settings()
+    app = SimpleNamespace(result=SimpleNamespace(settings=initial), _current_settings=lambda: replace(initial, **{key: value}))
+    assert not App._results_are_current(app)
+    app._current_settings = lambda: initial
+    assert App._results_are_current(app)
+
+def test_invalid_and_missing_results():
+    def invalid():
+        raise ValueError('length')
+    app = SimpleNamespace(result=SimpleNamespace(settings=Settings()), _current_settings=invalid)
+    assert not App._results_are_current(app)
+    app.result = None
+    assert not App._results_are_current(app)
+
+@pytest.mark.parametrize('active,current', [({}, False), ({'run': 1}, True), ({'load': 1}, True)])
+def test_export_guard(active, current, monkeypatch):
+    app = SimpleNamespace(_active=active, _results_are_current=lambda: current, result=object(), status=Mock())
+    app._can_export = lambda: App._can_export(app)
+    dialog = Mock(side_effect=AssertionError('dialog must not open'))
+    monkeypatch.setattr('ui.app.filedialog.asksaveasfilename', dialog)
+    App.save_data(app)
+    dialog.assert_not_called()
+
+def test_disabled_space_does_not_play():
+    app = SimpleNamespace(play_btn=Mock(), scene=Mock())
+    app.play_btn.instate.return_value = True
+    App._space(app, SimpleNamespace(widget=object()))
+    app.scene.toggle.assert_not_called()
+
+def test_completion_error_does_not_stop_polling():
+    app = SimpleNamespace(
+        pool=Mock(), _active={"run": 1, "save": 2}, _polling=True,
+        _finished=Mock(side_effect=RuntimeError("render error")),
+        _recover_completion=Mock(), _report_job_error=Mock(),
+        _refresh=Mock(), after=Mock(), _poll=Mock(),
+    )
+    app.pool.drain.return_value = [Event("done", "run", 1, None)]
+    App._poll(app)
+    app._recover_completion.assert_called_once_with("run")
+    app._report_job_error.assert_called_once()
+    app._refresh.assert_called_once()
+    app.after.assert_called_once()
+    delay, callback = app.after.call_args.args
+    assert delay > 0 and callback == app._poll
+    assert app._polling and app._active == {"save": 2}
+
+# Rendering data and playback boundaries
+@pytest.mark.parametrize('value', [0.0, 294.0, 101325.0, -0.5])
+def test_uniform_field(value):
+    norm = field_normalization(np.full(10, value))
+    assert norm(value) == pytest.approx(0.5)
+
+def test_nonuniform_field_preserves_values():
+    values = np.array([0.0, 1e-12])
+    norm = field_normalization(values)
+    assert norm.vmin == values[0]
+    assert norm.vmax == values[1]
+    np.testing.assert_array_equal(norm(values), [0.0, 1.0])
+    np.testing.assert_array_equal(values, [0.0, 1e-12])
+
+@pytest.mark.parametrize('elapsed,index', [(-1, 0), (0, 0), (1, 40), (2, 80), (4, 160), (9, 160)])
+def test_animation_uses_elapsed_time(elapsed, index):
+    assert animation_frame(elapsed, 160) == index
