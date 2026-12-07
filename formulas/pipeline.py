@@ -48,7 +48,16 @@ class TestResult:
     elapsed: float = 0.0
 
     atmosphere: AtmosphereState | None = None # atmospheric conditions used for this simulation
+    original_face_count: int | None = None
 
+    @property
+    def mesh_counts(self) -> dict:
+        return {
+            "original_faces": self.original_face_count,
+            "target_faces": self.settings.mesh_detail,
+            "actual_faces": len(self.model.faces),
+        }
+    
 class Solver(ABC):
     """Subclass this in formulas/ and hand it to App in main.py."""
 
@@ -60,7 +69,7 @@ class Solver(ABC):
         ...
 
 def run_test(solver: Solver, model: MeshModel, settings: TestSettings, progress: Progress, advisor=None) -> TestResult:
-    # we import it logally to avoid circular dependency
+    # we import it locally to avoid circular dependency
     from .readiness import validate_settings
     
     readiness = validate_settings(settings)
@@ -81,6 +90,7 @@ def run_test(solver: Solver, model: MeshModel, settings: TestSettings, progress:
 
     result = solver.run(prepared, settings, progress)
     result.atmosphere = atmosphere
+    result.original_face_count = len(model.faces)
 
     result.elapsed = perf_counter() - started
     result.solver = solver.name

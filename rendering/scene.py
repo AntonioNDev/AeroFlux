@@ -283,7 +283,7 @@ class SceneView(ttk.Frame):
 
             meta = result_provenance(self.result)
 
-            self.hud.set_text(f"{self.mesh.name} · {field_lebel} · Solver:{self.result.solver} - {meta['notice']}")
+            self.hud.set_text(f"{self.mesh.name} · {field_lebel}")
         
         self._poly.set_facecolor(colors)
         self._poly.set_edgecolor("none")

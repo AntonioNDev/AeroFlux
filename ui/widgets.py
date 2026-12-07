@@ -50,10 +50,25 @@ class SliderRow(tk.Frame):
         self.text.set(self.spec.fmt.format(self._value))
         self._silent = False
 
+    def configure_spec(self, spec: Spec) -> None:
+        self._silent = True
+        try:
+            self.spec = spec
+            self.scale.configure(from_=spec.low, to=spec.high)
+            self._value = self._snap(spec.default)
+            self.scale.set(self._value)
+            self.text.set(spec.fmt.format(self._value))
+        finally:
+            self._silent = False
+
     def _snap(self, value: float) -> float:
         s = self.spec
         value = min(max(value, s.low), s.high)
-        return round(round((value - s.low) / s.step) * s.step + s.low, 6)
+
+        if value == s.high:
+            return s.high
+
+        return min(s.high, round(round((value - s.low) / s.step) * s.step + s.low, 6))        
 
     def _from_scale(self, raw):
         if self._silent:

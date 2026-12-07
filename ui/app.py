@@ -13,6 +13,7 @@ from formulas.pipeline import Solver, TestSettings, run_test
 from rendering.export import OUTPUT_DIR, export_file, write_run
 from rendering.matlab_view import MatlabView
 from rendering.scene import FIELDS, SceneView
+from dataclasses import replace
 
 from . import theme
 from .theme import COLORS as C
@@ -34,10 +35,12 @@ STRENGTH = (
     Spec("turbulence", "Turbulence", "×", 0, 2, 1, 0.05, "{:.2f}"),
     Spec("thermal_weight", "Heat load", "×", 0.2, 3, 1, 0.05, "{:.2f}"),
 )
+
 QUALITY = (
-    Spec("mesh_detail", "Mesh detail", "faces", 200, 5000, 1200, 100, "{:,.0f}"),
+    Spec("mesh_detail", "Target faces", "faces", 200, 5000, 1200, 1, "{:,.0f}"),
     Spec("line_count", "Streamline grid", "per side", 3, 14, 7, 1, "{:.0f}"),
 )
+
 PRESETS = {
     "Default": {},
     "Takeoff": {"speed": 70, "angle_of_attack": 8},
@@ -46,6 +49,13 @@ PRESETS = {
     "Stress test": {"speed": 1200, "altitude": 5000, "angle_of_attack": 12,
                     "turbulence": 1.6, "thermal_weight": 1.8},
 }
+
+MESH_QUALITY = {
+    "Performance": 1200,
+    "Balanced": 5000,
+    "Full resolution": None,
+}
+
 STATS = (
     ("mach", "Mach", "", 1, "{:.2f}"),
     ("elapsed_s", "Solve time", "s", 1, "{:.2f}"),
@@ -61,6 +71,9 @@ STATS = (
     ("speed_of_sound_mps", "Speed of sound", "m/s", 1, "{:.2f}"),
 )
 
+# Dynamically generates a specification based on the imported geometry
+def mesh_detail_spec(face_count: int) -> Spec:
+    return replace(QUALITY[0], low=min(200, face_count), high=face_count, default=min(1200, face_count))
 
 class App(tk.Tk):
     def __init__(self, solver: Solver, advisor=None):
@@ -141,8 +154,31 @@ class App(tk.Tk):
         side.grid_propagate(False)
         side.pack_propagate(False)
 
-        inner = ttk.Frame(side)
-        inner.pack(fill="both", expand=True, padx=18, pady=16)
+        actions = ttk.Frame(side)
+        actions.pack(side="bottom", fill="x", padx=18, pady=(8, 16))
+
+        scroll = ttk.Frame(side)
+        scroll.pack(fill="both", expand=True, padx=(18, 6), pady=(16, 0))
+
+        canvas = tk.Canvas(scroll, bg=C["bg"], highlightthickness=0, bd=0)
+
+        scrollbar = ttk.Scrollbar(scroll, orient="vertical", command=canvas.yview)
+        scrollbar.pack(side="right", fill="y")
+
+        canvas.pack(side="left", fill="both", expand=True)
+        canvas.configure(yscrollcommand=scrollbar.set)
+
+        inner = ttk.Frame(canvas)
+        window = canvas.create_window((0, 0), window=inner, anchor="nw")
+
+        inner.bind("<Configure>", lambda _: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda event: canvas.itemconfigure(window, width=event.width))
+
+        self.sidebar_canvas = canvas
+
+        self.bind("<MouseWheel>", self._scroll_sidebar, add="+")
+        self.bind("<Button-4>", self._scroll_sidebar, add="+")
+        self.bind("<Button-5>", self._scroll_sidebar, add="+")
 
         branding = ttk.Frame(inner)
         branding.pack(fill="x")
@@ -182,21 +218,40 @@ class App(tk.Tk):
         for spec in STRENGTH:
             self._add_slider(inner, spec)
 
-        self.quality = Collapsible(inner, "Quality")
+        self.quality = Collapsible(inner, "Mesh & flow quality")
         self.quality.pack(fill="x", pady=(8, 0))
-        for spec in QUALITY:
-            self._add_slider(self.quality.body, spec)
 
-        actions = ttk.Frame(inner)
-        actions.pack(side="bottom", fill="x")
+        self.mesh_quality = tk.StringVar(value="Performance")
+
+        self.mesh_quality_combo = ttk.Combobox(
+            self.quality.body,
+            textvariable=self.mesh_quality,
+            values=(*MESH_QUALITY, "Custom"),
+            state="disabled",
+        )
+
+        self.mesh_quality_combo.pack(fill="x", pady=(2, 0))
+        self.mesh_quality_combo.bind("<<ComboboxSelected>>", self._apply_mesh_quality)
+
+        self._add_slider(self.quality.body, QUALITY[0])
+        self.rows["mesh_detail"].on_change = self._on_mesh_detail_changed
+
+        self.mesh_counts = tk.StringVar(value="Original: — · Actual: —")
+        ttk.Label(self.quality.body, textvariable=self.mesh_counts, style="Muted.TLabel", wraplength=255).pack(anchor="w")
+
+        self._add_slider(self.quality.body, QUALITY[1])
+
         self.start_btn = ttk.Button(actions, text="Start test", style="Accent.TButton", command=self.start)
         self.start_btn.pack(fill="x")
+        
         second = ttk.Frame(actions)
         second.pack(fill="x", pady=(8, 0))
+
         self.restart_btn = ttk.Button(second, text="Restart", command=self.restart)
         self.restart_btn.pack(side="left", fill="x", expand=True)
         self.save_btn = ttk.Button(second, text="Save data", command=self.save_data)
         self.save_btn.pack(side="left", fill="x", expand=True, padx=(8, 0))
+        
         return side
 
     def _add_slider(self, parent, spec):
@@ -205,9 +260,68 @@ class App(tk.Tk):
         row.pack(fill="x", pady=5)
         self.rows[spec.key] = row
 
+    def _scroll_sidebar(self, event):
+        widget = event.widget
+
+        while widget is not None and widget != self.sidebar_canvas:
+            widget = getattr(widget, "master", None)
+
+        if widget is None:
+            return
+
+        if getattr(event, "num", None) in (4, 5):
+            units = -1 if event.num == 4 else 1
+        else:
+            units = -1 if event.delta > 0 else 1 if event.delta < 0 else 0
+
+        self.sidebar_canvas.yview_scroll(units, "units")
+        
+        return "break"
+
     def _on_slider_changed(self):
         self.preset.set("Custom")
         self._refresh()
+
+    def _configure_mesh_quality(self):
+        row = self.rows["mesh_detail"]
+        row.configure_spec(mesh_detail_spec(len(self.model.faces)) if self.model is not None else QUALITY[0])
+        self.mesh_quality.set("Performance")
+
+    def _apply_mesh_quality(self, _event=None):
+        mode = self.mesh_quality.get()
+
+        if self.model is None or mode == "Custom":
+            return
+
+        count = len(self.model.faces)
+        budget = MESH_QUALITY[mode]
+
+        self.rows["mesh_detail"].set(count if budget is None else min(count, budget))
+        self._on_slider_changed()
+
+    def _on_mesh_detail_changed(self):
+        self.mesh_quality.set("Custom")
+        self._on_slider_changed()
+
+    def _update_mesh_counts(self):
+        original = f"{len(self.model.faces):,}" if self.model is not None else "—"
+        actual = "—"
+
+        if self.result is not None:
+            actual = f"{len(self.result.model.faces):,}"
+
+            if not self._results_are_current():
+                actual += " (previous)"
+
+        self.mesh_counts.set(f"Original: {original} · Actual: {actual}")
+
+        enabled = self.model is not None and not ({"load", "run"} & self._active.keys())
+        self.mesh_quality_combo.configure(state="readonly" if enabled else "disabled")
+
+        row = self.rows["mesh_detail"]
+
+        for widget in (row.scale, row.entry):
+            widget.state(["!disabled"] if enabled else ["disabled"])
 
     def _on_length_changed(self, *_args):
         self._update_model_card()
@@ -387,14 +501,19 @@ class App(tk.Tk):
     def restart(self):
         self.pool.cancel_all()
         self._active.clear()
+
         for row in self.rows.values():
             row.set(row.spec.default)
+
         self.preset.set("Preset")
+        self.mesh_quality.set("Performance")
         self.result = None
         self.out_folder = None
         self._reset_results()
+
         if self.model is not None:
             self.scene.clear_result()
+
         self.progress.configure(value=0)
         self.status.set("Ready" if self.model else "Import a model to begin")
         self._refresh()
@@ -452,9 +571,11 @@ class App(tk.Tk):
 
     def _apply_preset(self, _event=None):
         values = PRESETS[self.preset.get()]
+
         for key, row in self.rows.items():
-            row.set(values.get(key, row.spec.default))
-        
+            if key != "mesh_detail":
+                row.set(values.get(key, row.spec.default))
+
         self._refresh()
 
     # jobs, these run on the worker threads
@@ -547,6 +668,7 @@ class App(tk.Tk):
             self.model, preview, diagnostics = value
 
             self._preview = preview
+            self._configure_mesh_quality()
             self.mesh_diagnostics = diagnostics
 
             self.result = None
@@ -593,10 +715,9 @@ class App(tk.Tk):
             self.mesh_diagnostics = None
 
             self.model_name.configure(text="No model")
-
             self.model_info.configure(text="Import an stl, obj, ply or off file")
-
             self._set_diagnostics(None)
+            self._configure_mesh_quality()
 
             self.title(f"{APP_NAME} | {APP_STAGE}")
 
@@ -743,6 +864,7 @@ class App(tk.Tk):
         
         self.start_btn.configure(text="Running…" if running else "Start test")
         self._update_results_status()
+        self._update_mesh_counts()
 
     def _close(self):
         self.scene.pause()

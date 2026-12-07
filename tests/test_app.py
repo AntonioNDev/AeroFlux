@@ -1,11 +1,13 @@
 import numpy as np
 import pytest
+
 from dataclasses import replace
 from formulas.pipeline import TestSettings as Settings
 from rendering.scene import animation_frame, field_normalization
 from types import SimpleNamespace
-from ui.app import App
+from ui.app import App, mesh_detail_spec
 from ui.worker import Event
+from ui.widgets import SliderRow
 from unittest.mock import Mock
 
 
@@ -85,3 +87,13 @@ def test_nonuniform_field_preserves_values():
 @pytest.mark.parametrize('elapsed,index', [(-1, 0), (0, 0), (1, 40), (2, 80), (4, 160), (9, 160)])
 def test_animation_uses_elapsed_time(elapsed, index):
     assert animation_frame(elapsed, 160) == index
+
+@pytest.mark.parametrize("count", [12, 199, 1200, 5350, 23196])
+def test_mesh_detail_tracks_imported_geometry(count):
+    spec = mesh_detail_spec(count)
+    row = SimpleNamespace(spec=spec)
+
+    assert spec.default == min(1200, count)
+    assert spec.low <= spec.default <= spec.high == count
+    assert SliderRow._snap(row, count) == count
+    assert SliderRow._snap(row, count + 100) == count

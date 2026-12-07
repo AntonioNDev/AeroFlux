@@ -102,7 +102,7 @@ class MeshModel:
             return self
         mesh = trimesh.Trimesh(self.vertices, self.faces, process=False)
         reduced = mesh.simplify_quadric_decimation(face_count=int(max_faces))
-        return MeshModel(reduced.vertices, reduced.faces, self.name, self._watertight)
+        return MeshModel(reduced.vertices, reduced.faces, self.name, bool(reduced.is_watertight))
 
     def validate_structure(self) -> list[str]:
         """

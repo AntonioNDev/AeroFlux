@@ -31,6 +31,8 @@ def export_file(result: TestResult, path) -> None:
 
 def write_mat(result: TestResult, path) -> None:
     model = result.model
+    counts = {key: value for key, value in result.mesh_counts.items() if value is not None}
+    
     savemat(path, {
         "vertices": model.vertices,
         "faces": (model.faces + 1).astype(float),
@@ -41,6 +43,7 @@ def write_mat(result: TestResult, path) -> None:
         "summary": {**result.summary, "model": model.name},
         "settings": result.settings.as_dict(),
         "provenance": result_provenance(result),
+        "mesh_counts": counts,
     })
 
 
@@ -49,10 +52,12 @@ def write_json(result: TestResult, path) -> None:
         "model": result.model.name,
         "solver": result.solver,
         "provenance": result_provenance(result),
+        "mesh_counts": result.mesh_counts,
         "settings": result.settings.as_dict(),
         "summary": result.summary,
         "advice": result.advice,
     }
+
     Path(path).write_text(json.dumps(body, indent=2))
 
 
@@ -68,7 +73,7 @@ def write_csv(result: TestResult, path) -> None:
         result.wall_temperature,
     ])
 
-    metadata = result_provenance(result)
+    metadata = {**result_provenance(result), **result.mesh_counts}
 
     header = [
         "face",
