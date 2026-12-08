@@ -63,8 +63,10 @@ class SceneView(ttk.Frame):
         self.canvas = FigureCanvasTkAgg(self.fig, master=self)
         self.canvas.get_tk_widget().configure(bg=colors["bg"], highlightthickness=0)
         self.canvas.get_tk_widget().pack(fill="both", expand=True)
-        self.canvas.mpl_connect("draw_event", self._on_draw)
-        self.canvas.mpl_connect("scroll_event", self._on_scroll)
+        self._connections = (
+            self.canvas.mpl_connect("draw_event", self._on_draw),
+            self.canvas.mpl_connect("scroll_event", self._on_scroll),
+        )
 
         self.hud = self.fig.text(0.025, 0.96, "", color=colors["text"], fontsize=10, fontweight="normal", va="top")
         self.hint = self.fig.text(0.45, 0.5, "", color=colors["muted"], fontsize=12, ha="center")
@@ -208,6 +210,23 @@ class SceneView(ttk.Frame):
         finally:
             self._set_animated(animated)
             self._redraw()
+
+    def close(self):
+        self._stop_timer()
+
+        for connection in self._connections:
+            self.canvas.mpl_disconnect(connection)
+
+        widget = self.canvas.get_tk_widget()
+
+        for name in ("_idle_draw_id", "_event_loop_id"):
+            callback_id = getattr(self.canvas, name, None)
+
+            if callback_id is not None:
+                widget.after_cancel(callback_id)
+                setattr(self.canvas, name, None)
+
+        self._bg = None
 
     def pause(self):
         if self._timer is None:

@@ -6,9 +6,10 @@ from formulas.pipeline import TestSettings as Settings
 from rendering.scene import animation_frame, field_normalization
 from types import SimpleNamespace
 from ui.app import App, mesh_detail_spec
-from ui.worker import Event
+from ui.worker import Event, JobPool
 from ui.widgets import SliderRow
 from unittest.mock import Mock
+from threading import Event as ThreadEvent
 
 
 # Stale results and export protection
@@ -97,3 +98,24 @@ def test_mesh_detail_tracks_imported_geometry(count):
     assert spec.low <= spec.default <= spec.high == count
     assert SliderRow._snap(row, count) == count
     assert SliderRow._snap(row, count + 100) == count
+
+def test_worker_pool_shutdown():
+    started = ThreadEvent()
+    pool = JobPool(workers=2)
+
+    def job(ctx):
+        started.set()
+        ctx.progress(0.5)
+
+    try:
+        pool.submit("run", job)
+        assert started.wait(2)
+    finally:
+        pool.shutdown()
+
+    assert not any(thread.is_alive() for thread in pool._threads)
+
+    pool.shutdown()
+
+    with pytest.raises(RuntimeError):
+        pool.submit("run", job)

@@ -36,11 +36,15 @@ class JobPool:
         self._events = queue.Queue()
         self._cancels = {}
         self._tickets = itertools.count(1)
+        self._closed = False
         self._threads = [threading.Thread(target=self._loop, daemon=True) for _ in range(workers)]
         for t in self._threads:
             t.start()
 
     def submit(self, kind, fn, *args, supersede=True) -> int:
+        if self._closed:
+            raise RuntimeError("Job pool is closed")
+
         if supersede:
             self.cancel(kind)
         ticket = next(self._tickets)
@@ -72,8 +76,19 @@ class JobPool:
         return list(latest.values()) + events
 
     def shutdown(self) -> None:
+        if self._closed:
+            return
+
+        self._closed = True
+        self.cancel_all()
+
         for _ in self._threads:
             self._jobs.put(None)
+
+        for thread in self._threads:
+            thread.join()
+
+        self.drain()
 
     def _loop(self):
         while True:

@@ -89,6 +89,9 @@ class App(tk.Tk):
         self.out_folder = None
         self._active = {}
         self._polling = False
+        self._poll_after = None
+        self._progress_after = None
+        self._closing = False
 
         self.title(f"{APP_NAME} | {APP_STAGE}")
         self.geometry("1360x820")
@@ -160,25 +163,41 @@ class App(tk.Tk):
         scroll = ttk.Frame(side)
         scroll.pack(fill="both", expand=True, padx=(18, 6), pady=(16, 0))
 
-        canvas = tk.Canvas(scroll, bg=C["bg"], highlightthickness=0, bd=0)
+        canvas = tk.Canvas(scroll, bg=C["panel"], highlightthickness=0, bd=0, yscrollincrement=18)
+        scrollbar = ttk.Scrollbar(scroll, orient="vertical", command=canvas.yview, style="Sidebar.Vertical.TScrollbar")
 
-        scrollbar = ttk.Scrollbar(scroll, orient="vertical", command=canvas.yview)
         scrollbar.pack(side="right", fill="y")
-
         canvas.pack(side="left", fill="both", expand=True)
         canvas.configure(yscrollcommand=scrollbar.set)
 
         inner = ttk.Frame(canvas)
         window = canvas.create_window((0, 0), window=inner, anchor="nw")
 
-        inner.bind("<Configure>", lambda _: canvas.configure(scrollregion=canvas.bbox("all")))
-        canvas.bind("<Configure>", lambda event: canvas.itemconfigure(window, width=event.width))
-
         self.sidebar_canvas = canvas
 
-        self.bind("<MouseWheel>", self._scroll_sidebar, add="+")
-        self.bind("<Button-4>", self._scroll_sidebar, add="+")
-        self.bind("<Button-5>", self._scroll_sidebar, add="+")
+        # Helper function
+        def sync_sidebar(_event=None):
+            width = canvas.winfo_width()
+            height = canvas.winfo_height()
+
+            canvas.itemconfigure(window, width=width)
+            content_height = inner.winfo_reqheight()
+
+            canvas.configure(scrollregion=(0, 0, width, max(height, content_height)))
+
+            if content_height <= height:
+                canvas.yview_moveto(0)
+
+        inner.bind("<Configure>", sync_sidebar)
+        canvas.bind("<Configure>", sync_sidebar)
+
+        for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.bind_class("TCombobox", sequence, self._scroll_sidebar)
+            self.bind(sequence, self._scroll_sidebar, add="+")
+
+        if self.tk.call("tk", "windowingsystem") == "aqua":
+            self.bind_class("TCombobox", "<Option-MouseWheel>", self._scroll_sidebar)
+            self.bind("<Option-MouseWheel>", self._scroll_sidebar, add="+")
 
         branding = ttk.Frame(inner)
         branding.pack(fill="x")
@@ -189,26 +208,34 @@ class App(tk.Tk):
 
         card = tk.Frame(inner, bg=C["card"], highlightthickness=1, highlightbackground=C["line"])
         card.pack(fill="x")
+
         self.model_name = ttk.Label(card, text="No model", style="Card.TLabel", font=self.fonts["bold"])
         self.model_name.pack(anchor="w", padx=12, pady=(10, 0))
         self.model_info = ttk.Label(card, text="Import an stl, obj, ply or off file", style="CardMuted.TLabel")
         self.model_info.pack(anchor="w", padx=12)
+
         size_row = tk.Frame(card, bg=C["card"])
         size_row.pack(fill="x", padx=12, pady=(8, 0))
+
         ttk.Label(size_row, text="Length", style="Card.TLabel").pack(side="left")
         ttk.Label(size_row, text="m", style="CardMuted.TLabel").pack(side="right")
+        
         length = ttk.Entry(size_row, textvariable=self.length, width=8, justify="right")
         length.pack(side="right", padx=4)
+        
         length.bind("<Return>", lambda e: self._update_model_card())
         length.bind("<FocusOut>", lambda e: self._update_model_card())
+        
         btns = tk.Frame(card, bg=C["card"])
         btns.pack(fill="x", padx=12, pady=10)
+        
         self.import_btn = ttk.Button(btns, text="Import model", style="Card.TButton", command=self.import_model)
         self.import_btn.pack(side="left", fill="x", expand=True)
         ttk.Button(btns, text="Demo", style="Card.TButton", command=lambda: self._load(None)).pack(side="left", padx=(6, 0))
 
         row = ttk.Frame(inner)
         row.pack(fill="x", pady=(14, 4))
+        
         ttk.Label(row, text="TEST STRENGTH", style="Section.TLabel").pack(side="left")
         combo = ttk.Combobox(row, textvariable=self.preset, values=list(PRESETS), state="readonly", width=12)
         combo.pack(side="right")
@@ -240,7 +267,7 @@ class App(tk.Tk):
         ttk.Label(self.quality.body, textvariable=self.mesh_counts, style="Muted.TLabel", wraplength=255).pack(anchor="w")
 
         self._add_slider(self.quality.body, QUALITY[1])
-
+        self.rows["line_count"].on_change = self._refresh
         self.start_btn = ttk.Button(actions, text="Start test", style="Accent.TButton", command=self.start)
         self.start_btn.pack(fill="x")
         
@@ -261,7 +288,10 @@ class App(tk.Tk):
         self.rows[spec.key] = row
 
     def _scroll_sidebar(self, event):
-        widget = event.widget
+        try:
+            widget = self.winfo_containing(event.x_root, event.y_root)
+        except KeyError:
+            return
 
         while widget is not None and widget != self.sidebar_canvas:
             widget = getattr(widget, "master", None)
@@ -269,13 +299,15 @@ class App(tk.Tk):
         if widget is None:
             return
 
+        if self.sidebar_canvas.yview() == (0.0, 1.0):
+            return "break"
+
         if getattr(event, "num", None) in (4, 5):
-            units = -1 if event.num == 4 else 1
+            units = -2 if event.num == 4 else 2
         else:
             units = -1 if event.delta > 0 else 1 if event.delta < 0 else 0
 
         self.sidebar_canvas.yview_scroll(units, "units")
-        
         return "break"
 
     def _on_slider_changed(self):
@@ -297,11 +329,11 @@ class App(tk.Tk):
         budget = MESH_QUALITY[mode]
 
         self.rows["mesh_detail"].set(count if budget is None else min(count, budget))
-        self._on_slider_changed()
+        self._refresh()
 
     def _on_mesh_detail_changed(self):
         self.mesh_quality.set("Custom")
-        self._on_slider_changed()
+        self._refresh()
 
     def _update_mesh_counts(self):
         original = f"{len(self.model.faces):,}" if self.model is not None else "—"
@@ -319,9 +351,10 @@ class App(tk.Tk):
         self.mesh_quality_combo.configure(state="readonly" if enabled else "disabled")
 
         row = self.rows["mesh_detail"]
+        adjustable = enabled and row.spec.low < row.spec.high
 
         for widget in (row.scale, row.entry):
-            widget.state(["!disabled"] if enabled else ["disabled"])
+            widget.state(["!disabled"] if adjustable else ["disabled"])
 
     def _on_length_changed(self, *_args):
         self._update_model_card()
@@ -336,6 +369,7 @@ class App(tk.Tk):
         top.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 0))
         fields = [(k, v[0]) for k, v in FIELDS.items()]
         Segmented(top, fields, self.field, command=lambda: self.scene.set_field(self.field.get())).pack(side="left")
+        
         self.renderer_seg = Segmented(top, [("matplotlib", "Matplotlib"), ("matlab", "MATLAB")],
                                       self.renderer, command=self._renderer_changed)
         self.renderer_seg.pack(side="right")
@@ -347,9 +381,11 @@ class App(tk.Tk):
 
         bottom = ttk.Frame(stage, style="Stage.TFrame")
         bottom.grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 12))
+        
         for name in ("iso", "side", "top", "front"):
             ttk.Button(bottom, text=name.capitalize(), style="Quiet.TButton",
                        command=lambda n=name: self.scene.view(n)).pack(side="left", padx=(0, 4))
+       
         self.replay_btn = ttk.Button(bottom, text="Replay", command=lambda: self.scene.replay())
         self.replay_btn.pack(side="right")
         self.play_btn = ttk.Button(bottom, textvariable=self.play_text, width=7, command=lambda: self.scene.toggle())
@@ -382,6 +418,7 @@ class App(tk.Tk):
         grid = ttk.Frame(inner)
         grid.pack(fill="x")
         grid.columnconfigure((0, 1), weight=1, uniform="stat")
+       
         self.cards = {}
         for i, (key, label, unit, _scale, _fmt) in enumerate(STATS):
             card = StatCard(grid, label, unit)
@@ -570,11 +607,13 @@ class App(tk.Tk):
             self.status.set("Starting MATLAB")
 
     def _apply_preset(self, _event=None):
-        values = PRESETS[self.preset.get()]
+        values = PRESETS.get(self.preset.get())
 
-        for key, row in self.rows.items():
-            if key != "mesh_detail":
-                row.set(values.get(key, row.spec.default))
+        if values is None:
+            return
+
+        for spec in STRENGTH:
+            self.rows[spec.key].set(values.get(spec.key, spec.default))
 
         self._refresh()
 
@@ -619,13 +658,15 @@ class App(tk.Tk):
         self._refresh()
         if not self._polling:
             self._polling = True
-            self.after(40, self._poll)
+            self._poll_after = self.after(POLL_INTERVAL_MS, self._poll)
 
     def _poll(self):
         """
             Nested §finally§ blocks ensures that if processing one 
             event fails, we still restore the polling lifecycle.
         """
+        self._poll_after = None
+
         try:
             for ev in self.pool.drain():
                 if self._active.get(ev.kind) != ev.ticket:
@@ -657,13 +698,18 @@ class App(tk.Tk):
                 self._refresh()
             finally:
                 if self._active:
-                    self.after(POLL_INTERVAL_MS, self._poll)
+                    self._poll_after = self.after(POLL_INTERVAL_MS, self._poll)
                 else:
                     self._polling = False
 
     def _finished(self, kind, value):
         self.progress.configure(value=100 if kind in ("load", "run") else 0)
-        self.after(900, lambda: None if self._active else self.progress.configure(value=0))
+        
+        if self._progress_after is not None:
+            self.after_cancel(self._progress_after)
+
+        self._progress_after = self.after(900, self._reset_progress)
+        
         if kind == "load":
             self.model, preview, diagnostics = value
 
@@ -731,6 +777,11 @@ class App(tk.Tk):
             traceback.print_exc()
             self.scene.clear()
 
+    def _reset_progress(self):
+        self._progress_after = None
+
+        if not self._active:
+            self.progress.configure(value=0)
 
     def _progress(self, fraction, message):
         self.progress.configure(value=fraction * 100)

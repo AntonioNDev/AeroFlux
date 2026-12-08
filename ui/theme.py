@@ -92,6 +92,22 @@ def apply(root) -> dict:
       s.map("TCombobox", fieldbackground=[("readonly", c["card"])], foreground=[("readonly", c["text"])],
             bordercolor=[("focus", c["accent"])])
 
+      s.layout("Sidebar.Vertical.TScrollbar", [
+      ("Vertical.Scrollbar.trough", {
+            "sticky": "ns",
+            "children": [
+                  ("Vertical.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})
+            ]
+      })
+      ])
+
+      s.configure("Sidebar.Vertical.TScrollbar", background=c["line"], troughcolor=c["panel"], bordercolor=c["panel"], lightcolor=c["line"], darkcolor=c["line"], arrowsize=10, width=10, relief="flat")
+
+      s.map("Sidebar.Vertical.TScrollbar", background=[
+            ("active", c["muted"]),
+            ("pressed", c["accent"]),
+      ])
+
       s.configure("Horizontal.TScale", background=c["panel"], troughcolor=c["line"],
                   bordercolor=c["panel"], lightcolor=c["accent"], darkcolor=c["accent"])
       s.configure("Horizontal.TProgressbar", background=c["accent"], troughcolor=c["line"],
