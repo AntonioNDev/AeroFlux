@@ -68,7 +68,7 @@ class Solver(ABC):
     def run(self, model: MeshModel, settings: TestSettings, progress: Progress) -> TestResult:
         ...
 
-def run_test(solver: Solver, model: MeshModel, settings: TestSettings, progress: Progress, advisor=None) -> TestResult:
+def run_test(solver: Solver, model: MeshModel, settings: TestSettings, progress: Progress, advisor=None, prepared_cache=None) -> TestResult:
     # we import it locally to avoid circular dependency
     from .readiness import validate_settings
     
@@ -84,7 +84,10 @@ def run_test(solver: Solver, model: MeshModel, settings: TestSettings, progress:
     atmosphere = calculate_atmosphere(altitude_m=settings.altitude, speed_mps=settings.speed)
     
     progress(0.03, "Preparing mesh")
-    prepared = model.scaled_to(settings.model_length).simplified(settings.mesh_detail)
+    if prepared_cache is None:
+        prepared = model.scaled_to(settings.model_length).simplified(settings.mesh_detail)
+    else:
+        prepared = prepared_cache.prepare(model, settings.model_length, settings.mesh_detail)
 
     started = perf_counter()
 

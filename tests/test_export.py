@@ -81,3 +81,19 @@ def test_mesh_counts_follow_prepared_geometry(tmp_path, monkeypatch, target):
 
     assert len(model.faces) == 320
     assert counts["actual_faces"] == (320 if target == 320 else 80)
+
+def test_repeat_run_does_not_overwrite_previous_output(tmp_path):
+    from formulas.mesh import MeshModel
+    from formulas.placeholder import PlaceholderSolver
+    from formulas.pipeline import run_test
+    from rendering.export import write_run
+
+    mesh = MeshModel.demo()
+    result = run_test(PlaceholderSolver(), mesh, Settings(mesh_detail=288), lambda *_: None)
+    first = write_run(result, tmp_path)
+    second = write_run(result, tmp_path)
+
+    assert first != second
+    for folder in (first, second):
+        assert (folder / "run.mat").is_file()
+        assert (folder / "summary.json").is_file()

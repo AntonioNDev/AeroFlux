@@ -14,8 +14,17 @@ OUTPUT_DIR = Path(__file__).resolve().parent.parent / "output"
 
 def write_run(result: TestResult, root: Path = OUTPUT_DIR) -> Path:
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    folder = Path(root) / f"{result.model.name}_{stamp}"
-    folder.mkdir(parents=True, exist_ok=True)
+    root = Path(root)
+    base = f"{result.model.name}_{stamp}"
+    folder = root / base
+    attempt = 2
+    while True:
+        try:
+            folder.mkdir(parents=True, exist_ok=False)
+            break
+        except FileExistsError:
+            folder = root / f"{base}_{attempt:02d}"
+            attempt += 1
     write_mat(result, folder / "run.mat")
     write_json(result, folder / "summary.json")
     return folder

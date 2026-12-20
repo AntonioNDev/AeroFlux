@@ -100,9 +100,34 @@ class MeshModel:
     def simplified(self, max_faces: int) -> MeshModel:
         if len(self.faces) <= max_faces:
             return self
+
         mesh = trimesh.Trimesh(self.vertices, self.faces, process=False)
         reduced = mesh.simplify_quadric_decimation(face_count=int(max_faces))
-        return MeshModel(reduced.vertices, reduced.faces, self.name, bool(reduced.is_watertight))
+
+        # Decimation can collapse a few triangles even when the source is sound.
+        # Remove those from the derived mesh; never alter the imported geometry.
+        triangles = reduced.vertices[reduced.faces]
+        edges_a = triangles[:, 1] - triangles[:, 0]
+        edges_b = triangles[:, 2] - triangles[:, 0]
+
+        twice_area = np.linalg.norm(np.cross(edges_a, edges_b), axis=1)
+        diagonal = np.linalg.norm(np.ptp(reduced.vertices, axis=0))
+
+        keep = np.isfinite(twice_area) & ( twice_area > 2 * DEGENERATE_AREA_REL_TOL * diagonal**2)
+
+        if not np.all(keep):
+            if not np.any(keep):
+                raise ValueError("Simplification produced no usable triangles.")
+
+            reduced.update_faces(keep)
+            reduced.remove_unreferenced_vertices()
+
+        return MeshModel(
+            reduced.vertices,
+            reduced.faces,
+            self.name,
+            bool(reduced.is_watertight),
+        )
 
     def validate_structure(self) -> list[str]:
         """

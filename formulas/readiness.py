@@ -93,20 +93,11 @@ def validate_settings(settings: TestSettings) -> ReadinessReport:
         )
 
     # These parameters are counts, not continuous numbers.
-    for attribute, label in [
-        ("mesh_detail", "Mesh detail"),
-        ("line_count", "Line count"),
-    ]:
+    for attribute, label in [("mesh_detail", "Mesh detail"), ("line_count", "Line count"),]:
         value = getattr(settings, attribute)
 
-        if (
-            isinstance(value, bool)
-            or not isinstance(value, Integral)
-            or value <= 0
-        ):
-            report.errors.append(
-                f"{label} must be a positive integer."
-            )
+        if (isinstance(value, bool) or not isinstance(value, Integral) or value <= 0):
+            report.errors.append(f"{label} must be a positive integer.")
 
     return report
 

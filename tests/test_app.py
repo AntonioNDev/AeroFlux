@@ -119,3 +119,87 @@ def test_worker_pool_shutdown():
 
     with pytest.raises(RuntimeError):
         pool.submit("run", job)
+
+def test_display_geometry_and_fields_do_not_modify_solver_results(monkeypatch):
+    import trimesh
+    from formulas.mesh import MeshModel
+    from formulas.placeholder import PlaceholderSolver
+    from formulas.pipeline import run_test
+    from rendering.scene_data import build_display_data, build_display_geometry
+
+    source = trimesh.creation.icosphere(subdivisions=2)
+    mesh = MeshModel(source.vertices, source.faces)
+    result = run_test(PlaceholderSolver(), mesh, Settings(mesh_detail=320), lambda *_: None)
+    original_pressure = result.pressure.copy()
+    original_faces = result.model.faces.copy()
+
+    # The display mesh intentionally has different topology.
+    reduced = trimesh.creation.icosphere(subdivisions=1)
+    display_mesh = MeshModel(reduced.vertices, reduced.faces)
+    monkeypatch.setattr(MeshModel, "simplified", lambda self, limit: display_mesh)
+    geometry = build_display_geometry(result.model, face_limit=80)
+    display = build_display_data(result, geometry)
+
+    assert geometry.reduced
+    assert len(geometry.mesh.faces) == 80
+    assert len(display.field_colors["pressure"]) == 80
+    assert display.normalizations["pressure"].vmin == float(original_pressure.min())
+    assert display.normalizations["pressure"].vmax == float(original_pressure.max())
+    np.testing.assert_array_equal(result.pressure, original_pressure)
+    np.testing.assert_array_equal(result.model.faces, original_faces)
+    assert result.mesh_counts["actual_faces"] == 320
+
+
+def test_display_geometry_can_be_drawn_by_matplotlib():
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+    from formulas.mesh import MeshModel
+    from formulas.pipeline import run_test
+    from formulas.placeholder import PlaceholderSolver
+    from rendering.scene_data import build_display_data, build_display_geometry
+
+    mesh = MeshModel.demo()
+    result = run_test(PlaceholderSolver(), mesh, Settings(mesh_detail=288), lambda *_: None)
+    display = build_display_data(result, build_display_geometry(result.model))
+    fig = Figure(figsize=(3.5, 3), dpi=80)
+    canvas = FigureCanvasAgg(fig)
+    axes = fig.add_subplot(projection="3d")
+    geometry = display.geometry.mesh
+    collection = Poly3DCollection(geometry.vertices[geometry.faces])
+    collection.set_facecolor(display.field_colors["pressure"])
+    axes.add_collection3d(collection)
+    axes.auto_scale_xyz(*geometry.vertices.T)
+    canvas.draw()
+    assert canvas.buffer_rgba().shape == (240, 280, 4)
+
+
+def test_space_shortcut_ignores_editable_fields():
+    from tkinter import ttk
+    app = SimpleNamespace(play_btn=Mock(), scene=Mock())
+    app.play_btn.instate.return_value = False
+    App._space(app, SimpleNamespace(widget=object()))
+    app.scene.toggle.assert_called_once()
+
+
+def test_display_mesh_cache_reuses_geometry(monkeypatch):
+    from formulas.mesh import MeshModel
+    from rendering import scene_data
+
+    source = MeshModel.demo()
+    cache = scene_data.DisplayMeshCache(max_entries=1)
+    calls = []
+    original = scene_data.build_display_geometry
+
+    def build(mesh):
+        calls.append(mesh)
+        return original(mesh)
+
+    monkeypatch.setattr(scene_data, "build_display_geometry", build)
+    first = cache.get(source)
+    assert cache.get(source) is first
+    assert len(calls) == 1
+
+    cache.get(MeshModel.demo())
+    cache.get(source)
+    assert len(calls) == 3

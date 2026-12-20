@@ -7,12 +7,14 @@ import traceback
 from tkinter import filedialog, messagebox, ttk
 
 from formulas.mesh import EXTENSIONS, MeshModel
+from formulas.mesh_cache import MeshCache
 from formulas.diagnostics import analyze_mesh
 from formulas.readiness import check_readiness
 from formulas.pipeline import Solver, TestSettings, run_test
 from rendering.export import OUTPUT_DIR, export_file, write_run
 from rendering.matlab_view import MatlabView
 from rendering.scene import FIELDS, SceneView
+from rendering.scene_data import DisplayMeshCache, build_display_data
 from dataclasses import replace
 
 from . import theme
@@ -21,10 +23,19 @@ from .widgets import Collapsible, Segmented, SliderRow, Spec, StatCard
 from .worker import JobPool
 
 APP_NAME = "AeroFlux"
-APP_STAGE = "Early Alpha"
+APP_STAGE = "Public Alpha"
 APP_DESCRIPTION = "Virtual Aerothermal Wind Tunnel"
 
 PREVIEW_FACES = 1500
+SAMPLE_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "assets", "meshes", "STL")
+SAMPLE_MESHES = {
+    "Wing · NACA 0012": "naca0012_wing.stl",
+    "Rocket · Ogive": "rocket_ogive.stl",
+    "Sphere": "sphere_d1m.stl",
+    "Cube": "cube_1m.stl",
+    "Re-entry capsule": "reentry_capsule.stl",
+    "Ahmed-style body": "ahmed_style_25deg.stl",
+}
 POLL_INTERVAL_MS = 50
 
 STRENGTH = (
@@ -82,6 +93,8 @@ class App(tk.Tk):
         self.advisor = advisor
         self.matlab = MatlabView()
         self.pool = JobPool(workers=2)
+        self.mesh_cache = MeshCache()
+        self.display_cache = DisplayMeshCache()
         self.model = None
         self._preview = None
         self.mesh_diagnostics = None
@@ -101,6 +114,7 @@ class App(tk.Tk):
         self.field = tk.StringVar(value="pressure")
         self.renderer = tk.StringVar(value="matplotlib")
         self.loop = tk.BooleanVar(value=False)
+        self.smoke = tk.BooleanVar(value=False)
         self.length = tk.StringVar(value="4.0")
         self.preset = tk.StringVar(value="Preset")
         self.status = tk.StringVar(value="Import a model to begin")
@@ -120,6 +134,10 @@ class App(tk.Tk):
         mod = "Command" if self.tk.call("tk", "windowingsystem") == "aqua" else "Control"
         files.add_command(label="Import model…", accelerator=f"{mod}+O", command=self.import_model)
         files.add_command(label="Load demo shape", command=lambda: self._load(None))
+        samples = tk.Menu(files, tearoff=False)
+        for label, filename in SAMPLE_MESHES.items():
+            samples.add_command(label=label, command=lambda f=filename: self._load(os.path.join(SAMPLE_DIR, f)))
+        files.add_cascade(label="Example meshes", menu=samples)
         files.add_separator()
         files.add_command(label="Save data…", accelerator=f"{mod}+S", command=self.save_data)
         files.add_command(label="Open output folder", command=self.open_output)
@@ -137,7 +155,9 @@ class App(tk.Tk):
         self.bind("<space>", lambda e: self._space(e))
 
     def _space(self, event):
-        if not isinstance(event.widget, (ttk.Entry, ttk.Combobox, tk.Entry, tk.Text, ttk.Button, ttk.Checkbutton, ttk.Radiobutton, ttk.Scale)):
+        # Space should play the scene, not fire while somebody edits an input.
+        editing = (ttk.Entry, ttk.Combobox, tk.Entry, tk.Text, ttk.Scale)
+        if isinstance(event.widget, editing):
             return
 
         if not self.play_btn.instate(["disabled"]):
@@ -381,16 +401,25 @@ class App(tk.Tk):
 
         bottom = ttk.Frame(stage, style="Stage.TFrame")
         bottom.grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 12))
-        
+        views = ttk.Frame(bottom, style="Stage.TFrame")
+        views.pack(fill="x")
         for name in ("iso", "side", "top", "front"):
-            ttk.Button(bottom, text=name.capitalize(), style="Quiet.TButton",
+            ttk.Button(views, text=name.capitalize(), style="Quiet.TButton",
                        command=lambda n=name: self.scene.view(n)).pack(side="left", padx=(0, 4))
-       
-        self.replay_btn = ttk.Button(bottom, text="Replay", command=lambda: self.scene.replay())
+        ttk.Button(views, text="Fit model", style="Quiet.TButton",
+                   command=lambda: self.scene.fit("model")).pack(side="left", padx=(8, 0))
+        ttk.Button(views, text="Fit flow", style="Quiet.TButton",
+                   command=lambda: self.scene.fit("flow")).pack(side="left", padx=4)
+
+        playback = ttk.Frame(bottom, style="Stage.TFrame")
+        playback.pack(fill="x", pady=(6, 0))
+        ttk.Checkbutton(playback, text="Smoke trails", variable=self.smoke,
+                        command=lambda: self.scene.set_smoke(self.smoke.get())).pack(side="left")
+        self.replay_btn = ttk.Button(playback, text="Replay", command=self.scene.replay)
         self.replay_btn.pack(side="right")
-        self.play_btn = ttk.Button(bottom, textvariable=self.play_text, width=7, command=lambda: self.scene.toggle())
+        self.play_btn = ttk.Button(playback, textvariable=self.play_text, width=7, command=self.scene.toggle)
         self.play_btn.pack(side="right", padx=6)
-        ttk.Checkbutton(bottom, text="Loop", variable=self.loop,
+        ttk.Checkbutton(playback, text="Loop", variable=self.loop,
                         command=lambda: self.scene.set_loop(self.loop.get())).pack(side="right", padx=8)
         return stage
 
@@ -636,9 +665,12 @@ class App(tk.Tk):
         return model, preview, diagnostics
 
     def _run_job(self, ctx, model, settings):
-        result = run_test(self.solver, model, settings, ctx.progress, self.advisor)
+        result = run_test(self.solver, model, settings, ctx.progress, self.advisor,
+                          prepared_cache=self.mesh_cache)
+        ctx.progress(0.95, "Preparing viewport")
+        display = build_display_data(result, self.display_cache.get(result.model))
         ctx.progress(0.97, "Saving results")
-        return result, write_run(result)
+        return result, write_run(result), display
 
     def _save_job(self, ctx, result, path):
         export_file(result, path)
@@ -712,6 +744,8 @@ class App(tk.Tk):
         
         if kind == "load":
             self.model, preview, diagnostics = value
+            self.mesh_cache.clear()
+            self.display_cache.clear()
 
             self._preview = preview
             self._configure_mesh_quality()
@@ -728,8 +762,8 @@ class App(tk.Tk):
             self.status.set("Model loaded, press Start test")
 
         elif kind == "run":
-            self.result, self.out_folder = value
-            self.scene.show_result(self.result, autoplay=self._results_are_current())
+            self.result, self.out_folder, display = value
+            self.scene.show_result(self.result, autoplay=self._results_are_current(), display=display)
             self._show_results(self.result)
 
             self.status.set(f"Done in {self.result.elapsed:.2f} s · saved to {self.out_folder.name}")

@@ -187,3 +187,22 @@ def test_nonmanifold_edge():
                      [[0, 1, 2], [1, 0, 3], [0, 1, 4]])
     assert len(mesh.analyze_edges()["non_manifold_edges"]) == 1
     assert analyze_mesh(mesh).non_manifold_edges == 1
+
+
+@pytest.mark.parametrize("filename,expected_faces", [
+    ("sphere_d1m.stl", 1280),
+    ("cube_1m.stl", 3072),
+    ("rocket_ogive.stl", 5350),
+    ("reentry_capsule.stl", 6344),
+    ("ahmed_style_25deg.stl", 5590),
+    ("naca0012_wing.stl", 23196),
+])
+def test_bundled_sample_geometry_loads(filename, expected_faces):
+    from pathlib import Path
+    root = Path(__file__).parents[1] / "assets" / "meshes"
+    for extension in ("STL", "PLY"):
+        path = root / extension / filename.replace(".stl", f".{extension.lower()}")
+        model = MeshModel.from_file(path)
+        assert len(model.faces) == expected_faces
+        assert np.isfinite(model.vertices).all()
+        assert model.length > 0

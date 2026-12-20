@@ -5,33 +5,16 @@ import matplotlib
 import numpy as np
 from matplotlib import cm
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
-from matplotlib.colors import Normalize
 from matplotlib.figure import Figure
 from mpl_toolkits.mplot3d.art3d import Line3DCollection, Poly3DCollection
 from tkinter import ttk
 from time import perf_counter
 from formulas.provenance import result_provenance
+from .scene_data import DisplayData
 
-FPS = 30
-DURATION = 4.0
-HEAD = 16
-USE_BLITTING = True
+from .scene_settings import FPS, DURATION, HEAD, USE_BLITTING, LIGHT, FIELDS, field_normalization
 
-LIGHT = np.array([0.4, -0.5, 0.8]) / np.linalg.norm([0.4, -0.5, 0.8])
-
-FIELDS = {
-    "pressure": ("Pressure", "Pa", "viridis"),
-    "cp": ("Pressure coefficient", "", "coolwarm"),
-    "wall_temperature": ("Wall temperature", "K", "plasma"),
-}
 VIEWS = {"iso": (24, -58), "side": (0, -90), "top": (90, -90), "front": (0, 0)}
-
-def field_normalization(values):
-    lo, hi = float(np.min(values)), float(np.max(values))
-    if lo == hi:
-        padding = max(abs(lo) * 1e-6, 1e-9)
-        return Normalize(vmin=lo - padding, vmax=hi+padding)
-    return Normalize(vmin=lo, vmax=hi)
 
 def animation_frame(elapsed, last, duratin=DURATION):
     """Sample infex based on playback time"""
@@ -56,6 +39,11 @@ class SceneView(ttk.Frame):
         self._started_at = None
         self._bg_view = None
         self._animated = []
+        self._display = None
+        self._model_bounds = None
+        self._flow_bounds = None
+        self.smoke = False
+        self.smoke_artist = None
 
         self.fig = Figure(facecolor=colors["bg"])
         self.ax = self.fig.add_axes([0.0, 0.0, 0.88, 1.0], projection="3d")
@@ -70,6 +58,7 @@ class SceneView(ttk.Frame):
 
         self.hud = self.fig.text(0.025, 0.96, "", color=colors["text"], fontsize=10, fontweight="normal", va="top")
         self.hint = self.fig.text(0.45, 0.5, "", color=colors["muted"], fontsize=12, ha="center")
+        self.notice = self.fig.text(0.025, 0.04, "", color=colors["muted"], fontsize=8)
         self._style_axes()
         self.clear()
 
@@ -86,6 +75,10 @@ class SceneView(ttk.Frame):
         self._drop_artists()
         self.mesh = None
         self.result = None
+        self._display = None
+        self._model_bounds = None
+        self._flow_bounds = None
+        self.notice.set_text("")
         self.cax.set_visible(False)
         self.hud.set_text("")
         self.hint.set_text("Import a model to begin")
@@ -102,6 +95,10 @@ class SceneView(ttk.Frame):
         self._stop_timer()
         self.result = None
         self.mesh = mesh
+        self._display = None
+        self._model_bounds = mesh.bounds.copy()
+        self._flow_bounds = None
+        self.notice.set_text("")
         self._drop_artists()
         self.hint.set_text("")
         self.cax.set_visible(False)
@@ -121,33 +118,35 @@ class SceneView(ttk.Frame):
             and self.result.streamlines.shape[0] > 0
             and self.result.streamlines.shape[1] > 1)
 
-    def show_result(self, result, autoplay=True):
+    def show_result(self, result, autoplay=True, display: DisplayData | None = None):
         self._stop_timer()
         self._drop_artists()
 
         self.result = result
         self.mesh = result.model
+        self._display = display
         self.hint.set_text("")
+        self._model_bounds = result.model.bounds.copy()
+        self._flow_bounds = self._model_bounds.copy()
 
         lines = result.streamlines
-        bounds = result.model.bounds
-
         if self.has_flow:
-            bounds = np.array([
-                np.minimum(
-                    bounds[0],
-                    lines.reshape(-1, 3).min(axis=0),
-                ),
-                np.maximum(
-                    bounds[1],
-                    lines.reshape(-1, 3).max(axis=0),
-                ),
+            points = lines.reshape(-1, 3)
+            self._flow_bounds = np.array([
+                np.minimum(self._model_bounds[0], points.min(axis=0)),
+                np.maximum(self._model_bounds[1], points.max(axis=0)),
             ])
 
-        self._set_bounds(bounds)
-
-        self._poly = self._make_poly(result.model)
+        # Never zoom out to the full flow domain without the user's request.
+        self._set_bounds(self._model_bounds)
+        draw_mesh = display.geometry.mesh if display is not None else result.model
+        self._poly = self._make_poly(draw_mesh)
         self._paint(self.field)
+
+        note = result_provenance(result)["notice"]
+        if display is not None and display.geometry.reduced:
+            note += f" | Display LOD: {len(draw_mesh.faces):,}/{len(result.model.faces):,} faces"
+        self.notice.set_text(note)
 
         if not self.has_flow:
             self.on_play_state(False)
@@ -155,27 +154,22 @@ class SceneView(ttk.Frame):
             return
 
         first = [line[:2] for line in lines]
-
+        self.smoke_artist = Line3DCollection(
+            first, colors=self.c["flow"], linewidths=4.0, alpha=0.07,
+            antialiaseds=True,
+        )
+        self.smoke_artist.set_visible(self.smoke)
         self.tail = Line3DCollection(
-            first,
-            colors=self.c["flow"],
-            linewidths=0.7,
-            alpha=0.28,
+            first, colors=self.c["flow"], linewidths=0.7, alpha=0.28,
             antialiaseds=True,
         )
-
         self.head = Line3DCollection(
-            first,
-            colors=self.c["flow_hot"],
-            linewidths=1.4,
-            alpha=0.95,
+            first, colors=self.c["flow_hot"], linewidths=1.4, alpha=0.95,
             antialiaseds=True,
         )
-
-        for art in (self.tail, self.head):
-            self.ax.add_collection3d(art)
-
-        self._animated = [self.tail, self.head]
+        self._animated = [self.smoke_artist, self.tail, self.head]
+        for artist in self._animated:
+            self.ax.add_collection3d(artist)
 
         if autoplay:
             self.replay()
@@ -184,6 +178,19 @@ class SceneView(ttk.Frame):
             self._elapsed = DURATION
             self._apply_frame()
             self.on_play_state(False)
+            self._redraw()
+
+    def fit(self, area="model"):
+        bounds = self._flow_bounds if area == "flow" else self._model_bounds
+        if bounds is not None:
+            self._set_bounds(bounds)
+            self._redraw()
+
+    def set_smoke(self, enabled):
+        self.smoke = bool(enabled)
+        if self.smoke_artist is not None and self.has_flow:
+            self.smoke_artist.set_visible(self.smoke)
+            self._apply_frame()
             self._redraw()
 
     def set_field(self, key):
@@ -275,35 +282,37 @@ class SceneView(ttk.Frame):
         return poly
 
     def _paint(self, field):
-        mesh = self.mesh
-        shade = 0.70 + 0.30 * np.abs(mesh.face_normals @ LIGHT)
+        mesh = self._display.geometry.mesh if self._display is not None else self.mesh
         if field is None or self.result is None:
-            base = np.array([0.65, 0.72, 0.84])
-            colors = np.clip(base[None, :] * shade[:, None], 0, 1)
-            colors = np.column_stack([colors, np.ones(len(colors))])
+            if self._display is not None:
+                colors = self._display.plain_colors
+            else:
+                shade = 0.70 + 0.30 * np.abs(mesh.face_normals @ LIGHT)
+                colors = np.column_stack([
+                    np.clip(np.array([0.65, 0.72, 0.84])[None, :] * shade[:, None], 0, 1),
+                    np.ones(len(mesh.faces)),
+                ])
             self.cax.set_visible(False)
         else:
-            title, unit, cmap_name = FIELDS[field]
+            title, unit, palette = FIELDS[field]
             values = getattr(self.result, field)
-            norm = field_normalization(values)
-            cmap = matplotlib.colormaps[cmap_name]
-            colors = cmap(norm(values))
+            if self._display is not None:
+                norm = self._display.normalizations[field]
+                colors = self._display.field_colors[field]
+            else:
+                norm = field_normalization(values)
+                colors = matplotlib.colormaps[palette](norm(values))
+
             self.cax.clear()
             self._style_axes()
             self.cax.set_visible(True)
-            bar = self.fig.colorbar(cm.ScalarMappable(norm, cmap), cax=self.cax)
+            bar = self.fig.colorbar(cm.ScalarMappable(norm, matplotlib.colormaps[palette]), cax=self.cax)
             bar.outline.set_visible(False)
-
             if values.min() == values.max():
                 bar.set_ticks([float(values.min())])
-
             bar.ax.tick_params(colors=self.c["muted"], labelsize=8, length=2)
-            field_lebel = (f"{title} [{unit}]" if unit else title)
+            self.hud.set_text(f"{self.mesh.name} · {title}" + (f" [{unit}]" if unit else ""))
 
-            meta = result_provenance(self.result)
-
-            self.hud.set_text(f"{self.mesh.name} · {field_lebel}")
-        
         self._poly.set_facecolor(colors)
         self._poly.set_edgecolor("none")
 
@@ -321,6 +330,7 @@ class SceneView(ttk.Frame):
         for art in list(self.ax.collections):
             art.remove()
         self._animated = []
+        self.smoke_artist = None
         self._poly = None
         self._bg = None
 
@@ -354,13 +364,16 @@ class SceneView(ttk.Frame):
     def _apply_frame(self):
         lines = self.result.streamlines
         k = self._frame + 1
+        if self.smoke:
+            self.smoke_artist.set_segments([line[:k] for line in lines])
         self.tail.set_segments([line[:k] for line in lines])
         self.head.set_segments([line[max(0, k - HEAD):k] for line in lines])
 
     def _draw_animated(self):
         for art in self._animated:
-            art.do_3d_projection()
-            self.ax.draw_artist(art)
+            if art.get_visible():
+                art.do_3d_projection()
+                self.ax.draw_artist(art)
 
     def _view_signature(self):
         return (

@@ -177,3 +177,36 @@ def test_preview_uses_pipeline_atmosphere(preview):
     q = 0.5 * atmosphere.density_kg_m3 * preview.settings.speed**2
     np.testing.assert_allclose(preview.pressure, atmosphere.pressure_pa + q * preview.cp)
     assert preview.summary["mach"] == pytest.approx(atmosphere.mach)
+
+
+def test_prepared_mesh_reused_for_flight_conditions(monkeypatch):
+    from dataclasses import replace
+    from formulas.mesh_cache import MeshCache
+    from formulas.placeholder import PlaceholderSolver
+
+    model = MeshModel.demo()
+    cache = MeshCache()
+    calls = []
+    original = MeshModel.scaled_to
+
+    def scale(self, length):
+        calls.append(length)
+        return original(self, length)
+
+    monkeypatch.setattr(MeshModel, "scaled_to", scale)
+    settings = SimulationSettings(mesh_detail=len(model.faces))
+    solver = PlaceholderSolver()
+    first = run_test(solver, model, settings, lambda *_: None, prepared_cache=cache)
+    second = run_test(solver, model, replace(settings, speed=300), lambda *_: None, prepared_cache=cache)
+
+    assert first.model is second.model
+    assert len(calls) == 1
+    assert cache.hits == 1
+    assert first.summary["mach"] != second.summary["mach"]
+
+    run_test(solver, model, replace(settings, model_length=7), lambda *_: None, prepared_cache=cache)
+    assert len(calls) == 2
+
+    cache.clear()
+    run_test(solver, model, settings, lambda *_: None, prepared_cache=cache)
+    assert len(calls) == 3
