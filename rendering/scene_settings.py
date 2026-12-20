@@ -3,7 +3,9 @@
 import numpy as np
 from matplotlib.colors import Normalize
 
-DISPLAY_FACES = 1800  # Matplotlib interaction is much better below this budget.
+DISPLAY_FACES = 1800  # Static display budget; simulation mesh is kept intact.
+DRAG_FACES = 700  # Maximum triangles while the camera is being moved.
+DRAG_MIN_FACES = 600  # Below this, switching geometry rarely helps.
 FPS = 30
 DURATION = 4.0
 HEAD = 16

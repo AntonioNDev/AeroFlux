@@ -3,6 +3,8 @@
 The result keeps every solver triangle. A smaller mesh is used only to draw it.
 """
 
+from __future__ import annotations
+
 from collections import OrderedDict
 from dataclasses import dataclass
 from threading import Lock
@@ -12,7 +14,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from formulas.mesh import MeshModel
-from .scene_settings import DISPLAY_FACES, FIELDS, LIGHT, field_normalization
+from .scene_settings import DISPLAY_FACES, DRAG_FACES, DRAG_MIN_FACES, FIELDS, LIGHT, field_normalization
 
 
 @dataclass(frozen=True)
@@ -28,6 +30,67 @@ class DisplayData:
     plain_colors: np.ndarray
     field_colors: dict
     normalizations: dict
+    interaction: DisplayData | None = None
+
+
+def interaction_geometry(mesh: MeshModel) -> DisplayGeometry | None:
+    """Build a lighter drag mesh, but keep the original if a detail pass damages it."""
+    faces = len(mesh.faces)
+    if faces <= DRAG_MIN_FACES:
+        return None
+
+    # Do not drive slender wings or disconnected parts down to a fixed tiny mesh.
+    budgets = (min(DRAG_FACES, int(faces * 0.42)), int(faces * 0.65), int(faces * 0.80))
+    for budget in dict.fromkeys(budgets):
+        if budget >= faces * 0.90:
+            continue
+        candidate = build_display_geometry(mesh, face_limit=budget)
+        if candidate.reduced and preserves_shape(mesh, candidate.mesh):
+            return candidate
+    return None  # A faithful original is better than a damaged interaction mesh.
+
+
+def preserves_shape(original: MeshModel, reduced: MeshModel) -> bool:
+    """Cheap, conservative checks; not a guarantee of geometric equivalence."""
+    extent = original.extent
+    active = extent > max(original.length * 1e-6, 1e-12)
+    if np.any(reduced.extent[active] < extent[active] * 0.92):
+        return False
+    if np.any(reduced.extent[active] > extent[active] * 1.02):
+        return False
+
+    area_ratio = reduced.face_areas.sum() / original.face_areas.sum()
+    if not 0.78 <= area_ratio <= 1.22:
+        return False
+
+    # Avoid losing isolated components, opening a closed shell, or creating fragments.
+    if original.is_watertight and not reduced.is_watertight:
+        return False
+    return len(original.connected_components()) == len(reduced.connected_components())
+
+
+def build_interaction_display(result, display: DisplayData) -> DisplayData | None:
+    """Map drag-LOD colours back to the same solver triangles as the normal view."""
+    reduced = interaction_geometry(display.geometry.mesh)
+    if reduced is None:
+        return None
+    source = display.geometry.source_faces[reduced.source_faces]
+    geometry = DisplayGeometry(reduced.mesh, source, True)
+    return build_display_data(result, geometry)
+
+
+def build_preview_interaction(mesh: MeshModel) -> DisplayData | None:
+    """Precompute the drag mesh for imported geometry before the UI uses it."""
+    geometry = interaction_geometry(mesh)
+    if geometry is None:
+        return None
+    return DisplayData(geometry, plain_colors(geometry.mesh), {}, {})
+
+
+def plain_colors(mesh: MeshModel) -> np.ndarray:
+    shade = 0.70 + 0.30 * np.abs(mesh.face_normals @ LIGHT)
+    rgb = np.clip(np.array([0.65, 0.72, 0.84])[None, :] * shade[:, None], 0, 1)
+    return np.column_stack([rgb, np.ones(len(mesh.faces))])
 
 
 def build_display_geometry(mesh: MeshModel, face_limit=DISPLAY_FACES) -> DisplayGeometry:
@@ -49,9 +112,7 @@ def build_display_geometry(mesh: MeshModel, face_limit=DISPLAY_FACES) -> Display
 
 def build_display_data(result, geometry: DisplayGeometry) -> DisplayData:
     mesh = geometry.mesh
-    shade = 0.70 + 0.30 * np.abs(mesh.face_normals @ LIGHT)
-    plain = np.clip(np.array([0.65, 0.72, 0.84])[None, :] * shade[:, None], 0, 1)
-    plain = np.column_stack([plain, np.ones(len(mesh.faces))])
+    plain = plain_colors(mesh)
 
     colors = {}
     normalizations = {}

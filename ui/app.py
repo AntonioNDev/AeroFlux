@@ -14,7 +14,10 @@ from formulas.pipeline import Solver, TestSettings, run_test
 from rendering.export import OUTPUT_DIR, export_file, write_run
 from rendering.matlab_view import MatlabView
 from rendering.scene import FIELDS, SceneView
-from rendering.scene_data import DisplayMeshCache, build_display_data
+from rendering.scene_data import (
+    DisplayMeshCache, build_display_data, build_interaction_display,
+    build_preview_interaction,
+)
 from dataclasses import replace
 
 from . import theme
@@ -97,6 +100,7 @@ class App(tk.Tk):
         self.display_cache = DisplayMeshCache()
         self.model = None
         self._preview = None
+        self._preview_interaction = None
         self.mesh_diagnostics = None
         self.result = None
         self.out_folder = None
@@ -662,13 +666,15 @@ class App(tk.Tk):
         ctx.progress(0.8, "Building preview")
         preview = model.scaled_to(1.0).simplified(PREVIEW_FACES)
 
-        return model, preview, diagnostics
+        interaction = build_preview_interaction(preview)
+        return model, preview, diagnostics, interaction
 
     def _run_job(self, ctx, model, settings):
         result = run_test(self.solver, model, settings, ctx.progress, self.advisor,
                           prepared_cache=self.mesh_cache)
         ctx.progress(0.95, "Preparing viewport")
         display = build_display_data(result, self.display_cache.get(result.model))
+        display = replace(display, interaction=build_interaction_display(result, display))
         ctx.progress(0.97, "Saving results")
         return result, write_run(result), display
 
@@ -743,18 +749,19 @@ class App(tk.Tk):
         self._progress_after = self.after(900, self._reset_progress)
         
         if kind == "load":
-            self.model, preview, diagnostics = value
+            self.model, preview, diagnostics, interaction = value
             self.mesh_cache.clear()
             self.display_cache.clear()
 
             self._preview = preview
+            self._preview_interaction = interaction
             self._configure_mesh_quality()
             self.mesh_diagnostics = diagnostics
 
             self.result = None
             self.out_folder = None
             self._reset_results()
-            self.scene.show_model(preview)
+            self.scene.show_model(preview, interaction=interaction)
             self._update_model_card()
             self._set_diagnostics(diagnostics)
 
@@ -792,6 +799,7 @@ class App(tk.Tk):
         if kind == "load":
             self.model = None
             self._preview = None
+            self._preview_interaction = None
             self.mesh_diagnostics = None
 
             self.model_name.configure(text="No model")
@@ -803,7 +811,7 @@ class App(tk.Tk):
 
         try:
             if self._preview is not None:
-                self.scene.show_model(self._preview, keep_view=True,)
+                self.scene.show_model(self._preview, keep_view=True, interaction=self._preview_interaction)
             else:
                 self.scene.clear()
 

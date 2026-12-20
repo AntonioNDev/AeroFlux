@@ -10,7 +10,7 @@ from mpl_toolkits.mplot3d.art3d import Line3DCollection, Poly3DCollection
 from tkinter import ttk
 from time import perf_counter
 from formulas.provenance import result_provenance
-from .scene_data import DisplayData
+from .scene_data import DisplayData, plain_colors
 
 from .scene_settings import FPS, DURATION, HEAD, USE_BLITTING, LIGHT, FIELDS, field_normalization
 
@@ -40,6 +40,10 @@ class SceneView(ttk.Frame):
         self._bg_view = None
         self._animated = []
         self._display = None
+        self._interaction_display = None
+        self._dragging = False
+        self._resume_after_drag = False
+        self._loop_waiting = False
         self._model_bounds = None
         self._flow_bounds = None
         self.smoke = False
@@ -54,6 +58,9 @@ class SceneView(ttk.Frame):
         self._connections = (
             self.canvas.mpl_connect("draw_event", self._on_draw),
             self.canvas.mpl_connect("scroll_event", self._on_scroll),
+            self.canvas.mpl_connect("button_press_event", self._on_press),
+            self.canvas.mpl_connect("button_release_event", self._on_release),
+            self.canvas.mpl_connect("figure_leave_event", self._on_release),
         )
 
         self.hud = self.fig.text(0.025, 0.96, "", color=colors["text"], fontsize=10, fontweight="normal", va="top")
@@ -76,6 +83,7 @@ class SceneView(ttk.Frame):
         self.mesh = None
         self.result = None
         self._display = None
+        self._interaction_display = None
         self._model_bounds = None
         self._flow_bounds = None
         self.notice.set_text("")
@@ -91,11 +99,12 @@ class SceneView(ttk.Frame):
         if self.mesh is not None:
             self.show_model(self.mesh, keep_view=True)
 
-    def show_model(self, mesh, keep_view=False):
+    def show_model(self, mesh, keep_view=False, interaction: DisplayData | None = None):
         self._stop_timer()
         self.result = None
         self.mesh = mesh
         self._display = None
+        self._interaction_display = interaction
         self._model_bounds = mesh.bounds.copy()
         self._flow_bounds = None
         self.notice.set_text("")
@@ -125,6 +134,7 @@ class SceneView(ttk.Frame):
         self.result = result
         self.mesh = result.model
         self._display = display
+        self._interaction_display = display.interaction if display is not None else None
         self.hint.set_text("")
         self._model_bounds = result.model.bounds.copy()
         self._flow_bounds = self._model_bounds.copy()
@@ -220,6 +230,7 @@ class SceneView(ttk.Frame):
 
     def close(self):
         self._stop_timer()
+        self._dragging = False
 
         for connection in self._connections:
             self.canvas.mpl_disconnect(connection)
@@ -333,10 +344,93 @@ class SceneView(ttk.Frame):
         self.smoke_artist = None
         self._poly = None
         self._bg = None
+        self._dragging = False
+        self._resume_after_drag = False
+        self._loop_waiting = False
 
     def _redraw(self):
         self._bg = None
         self.canvas.draw_idle()
+
+    def _set_drag_quality(self, low: bool):
+        """Swap prebuilt vertex arrays; the camera and solver result stay untouched."""
+        if self._poly is None or self.mesh is None or self._interaction_display is None:
+            return
+
+        detail = self._interaction_display if low else self._display
+        mesh = detail.geometry.mesh if detail is not None else self.mesh
+
+        # Avoid allocating a new Matplotlib artist on every mouse movement.
+        self._poly.set_verts(mesh.vertices[mesh.faces])
+        if self.result is None:
+            colors = detail.plain_colors if detail is not None else plain_colors(mesh)
+        elif detail is not None:
+            colors = detail.field_colors[self.field]
+        else:
+            return
+        self._poly.set_facecolor(colors)
+        self._bg = None
+
+    def _on_press(self, event):
+        if self._dragging or self.mesh is None or event.inaxes is not self.ax:
+            return
+        if event.button not in (1, 2, 3):
+            return
+
+        self._dragging = True
+        self._resume_after_drag = self._timer is not None
+        self._loop_waiting = self._resume_after_drag and self._started_at is None
+
+        # Save animation time exactly where the user grabbed the camera.
+        if self.has_flow and self._started_at is not None:
+            self._elapsed = min(DURATION, max(0.0, perf_counter() - self._started_at))
+            self._frame = animation_frame(self._elapsed, self.result.streamlines.shape[1] - 1)
+            self._apply_frame()
+
+        self._stop_timer()
+        self._set_animated(False)
+        self._set_drag_quality(True)
+
+        if self.has_flow:
+            # A few stationary paths provide orientation without the heavy smoke.
+            k = self._frame + 1
+            if k > 1:
+                self.tail.set_segments([line[:k:4] for line in self.result.streamlines[::3]])
+            self.smoke_artist.set_visible(False)
+            self.head.set_visible(False)
+
+        if self._resume_after_drag:
+            self.on_play_state(False)
+        self._redraw()
+
+    def _on_release(self, _event):
+        if not self._dragging:
+            return
+
+        self._dragging = False
+        resume = self._resume_after_drag
+        loop_waiting = self._loop_waiting
+        self._resume_after_drag = False
+        self._loop_waiting = False
+        self._set_drag_quality(False)
+
+        if self.has_flow:
+            self.smoke_artist.set_visible(self.smoke)
+            self.head.set_visible(True)
+            self._apply_frame()
+
+        if resume and self.has_flow:
+            if loop_waiting and self.loop:
+                self.replay()
+                return
+            if self._frame < self.result.streamlines.shape[1] - 1:
+                self._set_animated(USE_BLITTING)
+                self._redraw()
+                self._start_timer()
+                return
+
+        self._set_animated(False)
+        self._redraw()
 
     def _on_scroll(self, event):
         self._zoom = float(np.clip(self._zoom * (1.1 if event.step > 0 else 1 / 1.1), 0.6, 5.0))
