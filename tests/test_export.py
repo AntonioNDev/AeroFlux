@@ -10,7 +10,7 @@ from formulas.provenance import result_provenance
 from rendering.export import export_file
 from formulas.mesh import MeshModel
 from formulas.pipeline import TestSettings as Settings, run_test
-from formulas.placeholder import PlaceholderSolver
+from formulas.prescribed_solver import PrescribedCpSolver
 
 # Export provenance and numerical round trips
 def test_export_preserves_data_and_provenance(preview, tmp_path):
@@ -27,7 +27,7 @@ def test_export_preserves_data_and_provenance(preview, tmp_path):
         rows = list(csv.DictReader(file))
 
     assert len(rows) == len(preview.model.faces)
-    assert all(row["solver"] == "Placeholder" and row["validation_status"] == "unvalidated_preview" for row in rows)
+    assert all(row["solver"] == PrescribedCpSolver.estimate_name and row["validation_status"] == "unvalidated_preview" for row in rows)
     
     # CSV uses six significant digits; MAT retains full precision.
     for column, values in [("pressure_pa", preview.pressure), ("cp", preview.cp), ("wall_temperature_k", preview.wall_temperature)]:
@@ -36,7 +36,7 @@ def test_export_preserves_data_and_provenance(preview, tmp_path):
     mat = loadmat(tmp_path / "run.mat", simplify_cells=True)
     
     assert mat["provenance"] == metadata
-    for field in ("pressure", "cp", "wall_temperature", "streamlines"):
+    for field in ("pressure", "cp", "wall_temperature", "streamlines", "streamline_times_s"):
         np.testing.assert_array_equal(mat[field], getattr(preview, field))
     
     np.testing.assert_array_equal(mat["faces"], preview.model.faces + 1)
@@ -59,7 +59,7 @@ def test_mesh_counts_follow_prepared_geometry(tmp_path, monkeypatch, target):
             lambda self, face_count: trimesh.creation.icosphere(subdivisions=1),
         )
 
-    result = run_test(PlaceholderSolver(), model, Settings(mesh_detail=target), lambda *_: None)
+    result = run_test(PrescribedCpSolver(), model, Settings(mesh_detail=target), lambda *_: None)
     counts = result.mesh_counts
 
     assert counts == {
@@ -84,12 +84,11 @@ def test_mesh_counts_follow_prepared_geometry(tmp_path, monkeypatch, target):
 
 def test_repeat_run_does_not_overwrite_previous_output(tmp_path):
     from formulas.mesh import MeshModel
-    from formulas.placeholder import PlaceholderSolver
     from formulas.pipeline import run_test
     from rendering.export import write_run
 
     mesh = MeshModel.demo()
-    result = run_test(PlaceholderSolver(), mesh, Settings(mesh_detail=288), lambda *_: None)
+    result = run_test(PrescribedCpSolver(), mesh, Settings(mesh_detail=288), lambda *_: None)
     first = write_run(result, tmp_path)
     second = write_run(result, tmp_path)
 

@@ -3,6 +3,8 @@
 from collections import OrderedDict
 from threading import Lock
 
+from .drs import OPEN_ANGLE, prepare_geometry
+
 
 class MeshCache:
     def __init__(self, max_entries=3, max_bytes=128 * 1024 * 1024):
@@ -19,8 +21,8 @@ class MeshCache:
             self._source = None
             self._meshes.clear()
 
-    def prepare(self, source, length, face_budget):
-        key = (float(length), int(face_budget))
+    def prepare(self, source, length, face_budget, opening=OPEN_ANGLE):
+        key = (float(length), int(face_budget), float(opening))
         with self._lock:
             # two files can have the same name and face count.
             if source is not self._source:
@@ -33,7 +35,7 @@ class MeshCache:
                 return self._meshes[key]
 
             self.misses += 1
-            prepared = source.scaled_to(length).simplified(face_budget)
+            prepared = prepare_geometry(source, length, face_budget, opening)
             size = sum(array.nbytes for array in (
                 prepared.vertices, prepared.faces, prepared.face_normals,
                 prepared.face_areas, prepared.face_centroids,

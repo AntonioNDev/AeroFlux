@@ -20,6 +20,7 @@ def test_stagnation_temperature(temperature, mach, expected):
 def test_stagnation_temperature_with_atmosphere():
     atmosphere = calculate_atmosphere(altitude_m=5000.0, speed_mps=300.0)
     result = stagnation_temperature(atmosphere.temperature_k, atmosphere.mach)
+    
     assert result > atmosphere.temperature_k
 
 

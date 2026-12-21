@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from numbers import Integral
 from .pipeline import TestSettings
 from .mesh import MeshModel
+from .drs import OPEN_ANGLE
 from .diagnostics import analyze_mesh, MeshDiagnostics
 
 
@@ -61,6 +62,12 @@ def validate_settings(settings: TestSettings) -> ReadinessReport:
         ("thermal_weight", "Thermal weight", 0.0),
     ]
 
+    report.errors.extend(validate_number(settings.drs_opening, "DRS opening", 0, OPEN_ANGLE))
+    if not isinstance(settings.compare_drs, bool):
+        report.errors.append("DRS comparison must be on or off.")
+    if not isinstance(settings.viscous, bool):
+        report.errors.append("Viscous mode must be on or off.")
+
     max_geometric_altitude = (
     EARTH_RADIUS_M * MAX_GEOPOTENTIAL_ALTITUDE_M
         / (EARTH_RADIUS_M - MAX_GEOPOTENTIAL_ALTITUDE_M)
@@ -117,7 +124,7 @@ def validate_geometry(model: MeshModel, diagnostics: MeshDiagnostics | None = No
 
     report.warnings.extend(diagnostics.warnings)
 
-    if diagnostics.connected_components > 1:
+    if diagnostics.connected_components > 1 and model.flap_indices is None:
         report.warnings.append(f"Mesh contains {diagnostics.connected_components} "
             "disconnected components.")
 

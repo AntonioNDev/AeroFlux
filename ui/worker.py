@@ -2,6 +2,7 @@ import itertools
 import queue
 import threading
 import traceback
+from concurrent.futures import Future, wait
 from typing import NamedTuple
 
 
@@ -17,8 +18,37 @@ class Event(NamedTuple):
 
 
 class JobContext:
-    def __init__(self, events, kind, ticket, cancel):
+    def __init__(self, events, kind, ticket, cancel, jobs):
+        self._jobs = jobs
         self._events, self.kind, self.ticket, self._cancel = events, kind, ticket, cancel
+
+    def run_pair(self, first, second):
+        """Let an available worker take the second case, or run it here."""
+        future = Future()
+
+        def companion():
+            if not future.set_running_or_notify_cancel():
+                return
+            try:
+                future.set_result(second())
+            except BaseException as exc:
+                future.set_exception(exc)
+                self._cancel.set()
+
+        self._jobs.put(companion)
+        try:
+            result = first()
+        except Exception as exc:
+            self._cancel.set()
+            if not future.cancel():
+                wait([future])
+                if isinstance(exc, JobCancelled):
+                    future.result()
+            raise
+
+        # Claim unstarted work instead of waiting for a busy pool.
+        other = second() if future.cancel() else future.result()
+        return result, other
 
     def progress(self, fraction: float, message: str = "") -> None:
         if self._cancel.is_set():
@@ -95,12 +125,16 @@ class JobPool:
             job = self._jobs.get()
             if job is None:
                 return
+            if callable(job):
+                job()
+                del job
+                continue
             kind, ticket, cancel, fn, args = job
             if cancel.is_set():
                 self._events.put(Event("cancelled", kind, ticket, None))
                 continue
             try:
-                value = fn(JobContext(self._events, kind, ticket, cancel), *args)
+                value = fn(JobContext(self._events, kind, ticket, cancel, self._jobs), *args)
                 self._events.put(Event("done", kind, ticket, value))
             except JobCancelled:
                 self._events.put(Event("cancelled", kind, ticket, None))

@@ -3,7 +3,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
-import trimesh
 
 EXTENSIONS = (".stl", ".obj", ".ply", ".off")
 
@@ -18,6 +17,9 @@ class MeshModel:
         self.faces = np.asarray(faces)
 
         self.name = name
+        self.flap_indices = None
+        self.drs_area = None
+        self.drs_envelope = None
         self._watertight = watertight
 
         structural_errors = self.validate_structure()
@@ -47,6 +49,8 @@ class MeshModel:
 
     @classmethod
     def from_file(cls, path) -> MeshModel:
+        import trimesh
+
         path = Path(path)
         if path.suffix.lower() not in EXTENSIONS:
             raise ValueError(f"Unsupported file type {path.suffix!r}. Use {', '.join(EXTENSIONS)}")
@@ -56,16 +60,14 @@ class MeshModel:
         watertight = bool(mesh.is_watertight)
         if watertight:
             mesh.fix_normals()
-        return cls(mesh.vertices, mesh.faces, path.stem, watertight)
+        from .drs import DRS_FILE, identify_flap
+
+        model = cls(mesh.vertices, mesh.faces, path.stem, watertight)
+        return identify_flap(model) if path.resolve() == DRS_FILE else model
 
     @classmethod
     def demo(cls) -> MeshModel:
-        body = trimesh.creation.cylinder(radius=0.25, height=2.0, sections=48)
-        nose = trimesh.creation.cone(radius=0.25, height=0.8, sections=48)
-        nose.apply_translation([0, 0, 1.0])
-        rocket = trimesh.util.concatenate([body, nose])
-        rocket.apply_transform(trimesh.transformations.rotation_matrix(-np.pi / 2, [0, 1, 0]))
-        return cls(rocket.vertices, rocket.faces, "demo_rocket")
+        return cls.from_file(Path(__file__).resolve().parents[1] / "assets/meshes/STL/square.stl")
 
     @property
     def bounds(self) -> np.ndarray:
@@ -83,6 +85,8 @@ class MeshModel:
     @property
     def is_watertight(self) -> bool:
         if self._watertight is None:
+            import trimesh
+
             self._watertight = bool(trimesh.Trimesh(self.vertices, self.faces, process=False).is_watertight)
         return self._watertight
 
@@ -100,6 +104,8 @@ class MeshModel:
     def simplified(self, max_faces: int) -> MeshModel:
         if len(self.faces) <= max_faces:
             return self
+
+        import trimesh
 
         mesh = trimesh.Trimesh(self.vertices, self.faces, process=False)
         reduced = mesh.simplify_quadric_decimation(face_count=int(max_faces))
@@ -213,21 +219,17 @@ class MeshModel:
 
         # Bounding-box diagonal:
         # L = ||max - min||
-
         characteristic_length = np.linalg.norm(
             bbox_max - bbox_min
         )
 
         if characteristic_length <= 0:
-            errors.append(
-                "Mesh has zero spatial extent."
-            )
+            errors.append("Mesh has zero spatial extent.")
 
             return errors
 
         # Area tolerance:
         # epsilon_A = epsilon_relative * L^2
-
         area_tolerance = (
             DEGENERATE_AREA_REL_TOL
             * characteristic_length**2
@@ -426,18 +428,11 @@ class MeshModel:
         angle_B = np.degrees(np.arccos(cos_B))
         angle_C = np.degrees(np.arccos(cos_C))
 
-        angles = np.stack(
-            [angle_A, angle_B, angle_C],
-            axis=1
-        )
+        angles = np.stack([angle_A, angle_B, angle_C], axis=1)
 
         minimum_angles = np.min(angles, axis=1)
-
         MIN_ANGLE_THRESHOLD = 10.0
-
-        poor_quality_faces = np.where(
-            minimum_angles < MIN_ANGLE_THRESHOLD
-        )[0]
+        poor_quality_faces = np.where(minimum_angles < MIN_ANGLE_THRESHOLD)[0]
 
         return {
             "aspect_ratios": aspect_ratios,

@@ -13,6 +13,7 @@ LAPSE_RATE_K_PER_M = 0.0065
 EARTH_RADIUS_M = 6_356_766.0
 TROPOPAUSE_M = 11_000.0
 MAX_GEOPOTENTIAL_ALTITUDE_M = 20_000.0
+INCOMPRESSIBLE_MACH_LIMIT = 0.30
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,6 +24,15 @@ class AtmosphereState:
     density_kg_m3: float
     speed_of_sound_mps: float
     mach: float
+
+    @property
+    def incompressible_limit_mps(self) -> float:
+        return INCOMPRESSIBLE_MACH_LIMIT * self.speed_of_sound_mps
+
+    @property
+    def outside_incompressible_range(self) -> bool:
+        return self.mach > INCOMPRESSIBLE_MACH_LIMIT
+
 
 def calculate_atmosphere(altitude_m: float, speed_mps: float) -> AtmosphereState:
     """Calculate  ISA properties from geometric altitude and relative airspeed"""

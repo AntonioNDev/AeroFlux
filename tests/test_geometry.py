@@ -189,20 +189,55 @@ def test_nonmanifold_edge():
     assert analyze_mesh(mesh).non_manifold_edges == 1
 
 
-@pytest.mark.parametrize("filename,expected_faces", [
-    ("sphere_d1m.stl", 1280),
-    ("cube_1m.stl", 3072),
-    ("rocket_ogive.stl", 5350),
-    ("reentry_capsule.stl", 6344),
-    ("ahmed_style_25deg.stl", 5590),
-    ("naca0012_wing.stl", 23196),
-])
-def test_bundled_sample_geometry_loads(filename, expected_faces):
+@pytest.mark.parametrize("filename,components", [("wing.stl", 1), ("square.stl", 1), ("circle.stl", 1), ("formula_drs.stl", 2)])
+def test_bundled_sample_geometry_loads(filename, components):
     from pathlib import Path
+    from ui.app import SAMPLE_MESHES
+
     root = Path(__file__).parents[1] / "assets" / "meshes"
-    for extension in ("STL", "PLY"):
-        path = root / extension / filename.replace(".stl", f".{extension.lower()}")
-        model = MeshModel.from_file(path)
-        assert len(model.faces) == expected_faces
-        assert np.isfinite(model.vertices).all()
-        assert model.length > 0
+    assert set(SAMPLE_MESHES.values()) == {p.name for p in root.rglob("*.stl")}
+    model = MeshModel.from_file(root / "STL" / filename)
+    report = analyze_mesh(model)
+    assert model.is_watertight
+    assert report.connected_components == components
+    assert not report.warnings
+
+
+def test_open_drs_slot_carries_flow():
+    from pathlib import Path
+    from formulas.pipeline import TestSettings
+    from formulas.streamlines import mesh_streamlines
+
+    path = Path(__file__).parents[1] / "assets/meshes/STL/formula_drs.stl"
+    mesh = MeshModel.from_file(path)
+    lines, times, stats = mesh_streamlines(mesh, TestSettings(speed=70), lambda *_: None)
+    assert stats["flow_paths"] == len(lines) > 0
+    assert np.all(np.diff(times, axis=1) > 0)
+    x, y, z = lines.transpose(2, 0, 1)
+    slot = (abs(x - 0.66) < 0.01) & (abs(y) < 0.9) & (z > 0.13) & (z < 0.195)
+    assert slot.any(axis=1).sum() >= 3
+
+
+def test_drs_loads_share_area_and_respond_to_opening():
+    from formulas.drs import DRS_FILE
+    from formulas.mesh_cache import MeshCache
+    from formulas.pipeline import TestSettings, run_test
+    from formulas.prescribed_solver import PrescribedCpSolver
+
+    mesh = MeshModel.from_file(DRS_FILE)
+    original = mesh.vertices.copy()
+    cache = MeshCache()
+    settings = TestSettings(speed=70, model_length=1.96, mesh_detail=len(mesh.faces), compare_drs=True)
+    result = run_test(PrescribedCpSolver(), mesh, settings, lambda *_: None, prepared_cache=cache)
+    closed = result.closed_result
+    assert cache.misses == 2
+    assert closed.model is not result.model
+    np.testing.assert_array_equal(mesh.vertices, original)
+    assert result.summary["reference_area_m2"] == closed.summary["reference_area_m2"]
+    assert result.summary["kutta_elements"] == closed.summary["kutta_elements"] == 2
+    assert result.summary["kutta_residual"] < 1e-5
+    assert result.summary["delta_drag_n"] < 0
+    assert result.summary["delta_lift_n"] > 0
+    main = ~np.isin(mesh.faces, mesh.flap_indices).any(axis=1)
+    np.testing.assert_array_equal(result.model.face_centroids[main], closed.model.face_centroids[main])
+    assert not np.allclose(result.pressure[main], closed.pressure[main])

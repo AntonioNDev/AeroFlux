@@ -7,6 +7,7 @@ from formulas.pipeline import (
     TestSettings as SimulationSettings,
     run_test,
 )
+
 from formulas.prescribed_solver import PrescribedCpSolver
 from formulas.readiness import check_readiness, validate_geometry, validate_settings
 from formulas.thermal import adiabatic_wall_temperature, recovery_factor, stagnation_temperature
@@ -16,6 +17,7 @@ from formulas.thermal import adiabatic_wall_temperature, recovery_factor, stagna
 
 def test_default_settings_are_valid():
     report = validate_settings(SimulationSettings())
+
     assert report.can_run
     assert report.errors == []
 
@@ -30,6 +32,7 @@ def test_default_settings_are_valid():
 ])
 def test_invalid_settings(changes, label):
     report = validate_settings(SimulationSettings(**changes))
+
     assert not report.can_run
     assert any(label.lower() in error.lower() for error in report.errors)
 
@@ -37,12 +40,14 @@ def test_invalid_settings(changes, label):
 def test_multiple_invalid_settings():
     settings = SimulationSettings(speed=-20.0, model_length=0.0, line_count=-3)
     report = validate_settings(settings)
+
     assert len(report.errors) == 3
     assert not report.can_run
 
 
 def test_missing_geometry_is_rejected():
     report = validate_geometry(None)
+
     assert not report.can_run
     assert report.errors
 
@@ -51,6 +56,7 @@ def test_open_geometry_produces_warning():
     vertices = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=float)
     model = MeshModel(vertices, [[0, 1, 2]])
     report = validate_geometry(model)
+
     assert report.can_run
     assert any(('boundary' in warning.lower() for warning in report.warnings))
 
@@ -60,6 +66,7 @@ def test_readiness_combines_errors_and_warnings():
     model = MeshModel(vertices, [[0, 1, 2]])
     settings = SimulationSettings(speed=-10.0)
     report = check_readiness(model, settings)
+
     assert not report.can_run
     assert report.errors
     assert report.warnings
@@ -82,16 +89,20 @@ def test_pipeline_rejects_invalid_settings():
     solver = TrackingSolver()
     model = MeshModel.demo()
     settings = SimulationSettings(speed=-100.0)
+
     with pytest.raises(ValueError, match='Airspeed'):
         run_test(solver, model, settings, lambda fraction, message: None)
+
     assert not solver.called
 
 
 def test_pipeline_rejects_missing_mesh():
     solver = TrackingSolver()
     settings = SimulationSettings()
+
     with pytest.raises(ValueError, match='MeshModel'):
         run_test(solver, None, settings, lambda fraction, message: None)
+
     assert not solver.called
 
 
@@ -102,6 +113,7 @@ class AtmosphereTestSolver(Solver):
 
     def run(self, model, settings, progress):
         count = len(model.faces)
+
         return SimulationResults(
             model=model, settings=settings, pressure=np.zeros(count), cp=np.zeros(count),
             wall_temperature=np.zeros(count), streamlines=np.empty((0, 0, 3)),
@@ -112,6 +124,7 @@ def test_pipeline_attaches_atmosphere():
     model = MeshModel.demo()
     settings = SimulationSettings(altitude=3000.0, speed=100.0)
     result = run_test(solver=AtmosphereTestSolver(), model=model, settings=settings, progress=lambda value, message: None)
+   
     assert result.atmosphere is not None
     assert result.atmosphere.altitude_m == 3000.0
     assert result.atmosphere.temperature_k == pytest.approx(268.7, abs=0.1)
@@ -124,6 +137,7 @@ def test_pipeline_uses_selected_speed():
     model = MeshModel.demo()
     result_slow = run_test(AtmosphereTestSolver(), model, SimulationSettings(speed=100.0), lambda value, message: None)
     result_fast = run_test(AtmosphereTestSolver(), model, SimulationSettings(speed=200.0), lambda value, message: None)
+   
     assert result_fast.atmosphere.mach == pytest.approx(2.0 * result_slow.atmosphere.mach)
     assert result_fast.atmosphere.density_kg_m3 == pytest.approx(result_slow.atmosphere.density_kg_m3)
 
@@ -134,16 +148,21 @@ def test_pipeline_includes_thermal_references():
     model = MeshModel.demo()
     settings = SimulationSettings(speed=200.0, altitude=1000.0, model_length=4.0, mesh_detail=1200)
     prepared = model.scaled_to(settings.model_length).simplified(settings.mesh_detail)
+   
     cp = np.zeros(len(prepared.faces))
     solver = PrescribedCpSolver(cp=cp, reference_area_m2=1.0)
     result = run_test(solver=solver, model=model, settings=settings, progress=lambda fraction, message: None)
     atmosphere = result.atmosphere
+    
     assert atmosphere is not None
     expected_stagnation = stagnation_temperature(atmosphere.temperature_k, atmosphere.mach)
+   
     assert result.summary['stagnation_temperature_k'] == pytest.approx(expected_stagnation)
     expected_recovery = recovery_factor(0.71, 'turbulent')
+   
     assert result.summary['recovery_factor'] == pytest.approx(expected_recovery)
     expected_wall_reference = adiabatic_wall_temperature(atmosphere.temperature_k, atmosphere.mach, expected_recovery)
+    
     assert result.summary['adiabatic_wall_reference_k'] == pytest.approx(expected_wall_reference)
 
 
@@ -161,6 +180,7 @@ def test_prescribed_solver_pipeline():
     cp = np.zeros(len(prepared.faces))
     solver = PrescribedCpSolver(cp=cp, reference_area_m2=1.0)
     result = run_test(solver=solver, model=model, settings=settings, progress=progress)
+    
     assert result.solver == solver.name
     assert len(result.pressure) == len(result.model.faces)
     assert len(result.cp) == len(result.model.faces)
@@ -182,7 +202,6 @@ def test_preview_uses_pipeline_atmosphere(preview):
 def test_prepared_mesh_reused_for_flight_conditions(monkeypatch):
     from dataclasses import replace
     from formulas.mesh_cache import MeshCache
-    from formulas.placeholder import PlaceholderSolver
 
     model = MeshModel.demo()
     cache = MeshCache()
@@ -195,9 +214,9 @@ def test_prepared_mesh_reused_for_flight_conditions(monkeypatch):
 
     monkeypatch.setattr(MeshModel, "scaled_to", scale)
     settings = SimulationSettings(mesh_detail=len(model.faces))
-    solver = PlaceholderSolver()
+    solver = PrescribedCpSolver()
     first = run_test(solver, model, settings, lambda *_: None, prepared_cache=cache)
-    second = run_test(solver, model, replace(settings, speed=300), lambda *_: None, prepared_cache=cache)
+    second = run_test(solver, model, replace(settings, speed=90), lambda *_: None, prepared_cache=cache)
 
     assert first.model is second.model
     assert len(calls) == 1

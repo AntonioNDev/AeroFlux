@@ -6,7 +6,9 @@ import math
 import traceback
 from tkinter import filedialog, messagebox, ttk
 
+from formulas.atmosphere import INCOMPRESSIBLE_MACH_LIMIT, calculate_atmosphere
 from formulas.mesh import EXTENSIONS, MeshModel
+from formulas.drs import OPEN_ANGLE, set_opening
 from formulas.mesh_cache import MeshCache
 from formulas.diagnostics import analyze_mesh
 from formulas.readiness import check_readiness
@@ -14,10 +16,8 @@ from formulas.pipeline import Solver, TestSettings, run_test
 from rendering.export import OUTPUT_DIR, export_file, write_run
 from rendering.matlab_view import MatlabView
 from rendering.scene import FIELDS, SceneView
-from rendering.scene_data import (
-    DisplayMeshCache, build_display_data, build_interaction_display,
-    build_preview_interaction,
-)
+from rendering.scene_settings import DISPLAY_FACES
+from rendering.scene_data import DisplayMeshCache, build_display_data
 from dataclasses import replace
 
 from . import theme
@@ -29,24 +29,21 @@ APP_NAME = "AeroFlux"
 APP_STAGE = "Public Alpha"
 APP_DESCRIPTION = "Virtual Aerothermal Wind Tunnel"
 
-PREVIEW_FACES = 1500
 SAMPLE_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "assets", "meshes", "STL")
 SAMPLE_MESHES = {
-    "Wing · NACA 0012": "naca0012_wing.stl",
-    "Rocket · Ogive": "rocket_ogive.stl",
-    "Sphere": "sphere_d1m.stl",
-    "Cube": "cube_1m.stl",
-    "Re-entry capsule": "reentry_capsule.stl",
-    "Ahmed-style body": "ahmed_style_25deg.stl",
+    "Wing · Tapered airfoil": "wing.stl",
+    "Circle · Cylinder": "circle.stl",
+    "Square · Prism": "square.stl",
+    "Formula · Adjustable DRS": "formula_drs.stl",
 }
 POLL_INTERVAL_MS = 50
 
 STRENGTH = (
-    Spec("speed", "Airspeed", "m/s", 10, 2000, 120, 5, "{:,.0f}"),
+    Spec("speed", "Airspeed", "m/s", 1, 110, 70, 1, "{:,.0f}"),
     Spec("altitude", "Altitude", "m", 0, 20000, 0, 100, "{:,.0f}"),
     Spec("angle_of_attack", "Angle of attack", "°", -30, 30, 0, 0.5, "{:.1f}"),
     Spec("sideslip", "Sideslip", "°", -30, 30, 0, 0.5, "{:.1f}"),
-    Spec("turbulence", "Turbulence", "×", 0, 2, 1, 0.05, "{:.2f}"),
+    Spec("turbulence", "Trail length", "×", 0, 2, 1, 0.05, "{:.2f}"),
     Spec("thermal_weight", "Heat load", "×", 0.2, 3, 1, 0.05, "{:.2f}"),
 )
 
@@ -58,10 +55,9 @@ QUALITY = (
 PRESETS = {
     "Default": {},
     "Takeoff": {"speed": 70, "angle_of_attack": 8},
-    "Cruise": {"speed": 230, "altitude": 10000, "angle_of_attack": 2},
-    "Supersonic": {"speed": 680, "altitude": 15000, "angle_of_attack": 3, "thermal_weight": 1.3},
-    "Stress test": {"speed": 1200, "altitude": 5000, "angle_of_attack": 12,
-                    "turbulence": 1.6, "thermal_weight": 1.8},
+    "DRS test": {"speed": 70, "angle_of_attack": 0},
+    "Low speed": {"speed": 30},
+    "High altitude": {"speed": 75, "altitude": 10000, "angle_of_attack": 2},
 }
 
 MESH_QUALITY = {
@@ -85,9 +81,9 @@ STATS = (
     ("speed_of_sound_mps", "Speed of sound", "m/s", 1, "{:.2f}"),
 )
 
-# Dynamically generates a specification based on the imported geometry
 def mesh_detail_spec(face_count: int) -> Spec:
-    return replace(QUALITY[0], low=min(200, face_count), high=face_count, default=min(1200, face_count))
+    target = face_count if face_count <= DISPLAY_FACES else MESH_QUALITY["Balanced"]
+    return replace(QUALITY[0], low=min(200, face_count), high=face_count, default=target)
 
 class App(tk.Tk):
     def __init__(self, solver: Solver, advisor=None):
@@ -100,7 +96,6 @@ class App(tk.Tk):
         self.display_cache = DisplayMeshCache()
         self.model = None
         self._preview = None
-        self._preview_interaction = None
         self.mesh_diagnostics = None
         self.result = None
         self.out_folder = None
@@ -117,10 +112,13 @@ class App(tk.Tk):
 
         self.field = tk.StringVar(value="pressure")
         self.renderer = tk.StringVar(value="matplotlib")
-        self.loop = tk.BooleanVar(value=False)
-        self.smoke = tk.BooleanVar(value=False)
+        self.loop = tk.BooleanVar(value=True)
+        self.smoke = tk.BooleanVar(value=True)
+        self.viscous = tk.BooleanVar(value=False)
+        self.compare_drs = tk.BooleanVar(value=False)
         self.length = tk.StringVar(value="4.0")
         self.preset = tk.StringVar(value="Preset")
+        self.range_label = tk.StringVar()
         self.status = tk.StringVar(value="Import a model to begin")
         self.play_text = tk.StringVar(value="Play")
         self.results_status = tk.StringVar(value="No simulation results")
@@ -137,7 +135,6 @@ class App(tk.Tk):
         files = tk.Menu(bar, tearoff=False)
         mod = "Command" if self.tk.call("tk", "windowingsystem") == "aqua" else "Control"
         files.add_command(label="Import model…", accelerator=f"{mod}+O", command=self.import_model)
-        files.add_command(label="Load demo shape", command=lambda: self._load(None))
         samples = tk.Menu(files, tearoff=False)
         for label, filename in SAMPLE_MESHES.items():
             samples.add_command(label=label, command=lambda f=filename: self._load(os.path.join(SAMPLE_DIR, f)))
@@ -255,7 +252,8 @@ class App(tk.Tk):
         
         self.import_btn = ttk.Button(btns, text="Import model", style="Card.TButton", command=self.import_model)
         self.import_btn.pack(side="left", fill="x", expand=True)
-        ttk.Button(btns, text="Demo", style="Card.TButton", command=lambda: self._load(None)).pack(side="left", padx=(6, 0))
+        demo = ttk.Button(btns, text="Demo", style="Card.TButton", command=lambda: self._load(os.path.join(SAMPLE_DIR, "wing.stl")))
+        demo.pack(side="left", padx=(6, 0))
 
         row = ttk.Frame(inner)
         row.pack(fill="x", pady=(14, 4))
@@ -272,7 +270,7 @@ class App(tk.Tk):
         self.quality = Collapsible(inner, "Mesh & flow quality")
         self.quality.pack(fill="x", pady=(8, 0))
 
-        self.mesh_quality = tk.StringVar(value="Performance")
+        self.mesh_quality = tk.StringVar(value="Balanced")
 
         self.mesh_quality_combo = ttk.Combobox(
             self.quality.body,
@@ -292,6 +290,13 @@ class App(tk.Tk):
 
         self._add_slider(self.quality.body, QUALITY[1])
         self.rows["line_count"].on_change = self._refresh
+        panel = self.quality.body
+        self.viscous_btn = ttk.Checkbutton(panel, text="Viscous flow · Smagorinsky", variable=self.viscous, command=self._refresh)
+        self.viscous_btn.pack(anchor="w", pady=4)
+        spec = Spec("drs_opening", "DRS opening", "°", 0, OPEN_ANGLE, OPEN_ANGLE, 0.5, "{:.1f}")
+        self.drs_row = SliderRow(panel, spec, on_change=self._drs_changed)
+        self.compare_btn = ttk.Checkbutton(panel, text="Compare with closed DRS", variable=self.compare_drs, command=self._refresh)
+
         self.start_btn = ttk.Button(actions, text="Start test", style="Accent.TButton", command=self.start)
         self.start_btn.pack(fill="x")
         
@@ -338,10 +343,37 @@ class App(tk.Tk):
         self.preset.set("Custom")
         self._refresh()
 
+    def _configure_drs(self):
+        self.compare_drs.set(False)
+        self.drs_row.set(OPEN_ANGLE)
+        if self.model is None or self.model.flap_indices is None:
+            self.drs_row.pack_forget()
+            self.compare_btn.pack_forget()
+            return
+
+        self.drs_row.pack(fill="x", pady=5)
+        self.compare_btn.pack(anchor="w", pady=4)
+        if not self.quality.opened:
+            self.quality.toggle()
+
+    def _drs_changed(self):
+        if self.model is None or self.model.flap_indices is None or self._active.keys() & {"load", "run"}:
+            return
+        angle = self.drs_row.get()
+        if not angle:
+            self.compare_drs.set(False)
+        self._preview = set_opening(self.model, angle).scaled_to(1.0)
+        self.result = self.out_folder = None
+        self._reset_results()
+        self.scene.show_model(self._preview, keep_view=True)
+        self.status.set(f"DRS opening {angle:g}° · press Start test")
+        self._refresh()
+
     def _configure_mesh_quality(self):
         row = self.rows["mesh_detail"]
         row.configure_spec(mesh_detail_spec(len(self.model.faces)) if self.model is not None else QUALITY[0])
-        self.mesh_quality.set("Performance")
+        full = self.model is not None and row.spec.default == len(self.model.faces)
+        self.mesh_quality.set("Full resolution" if full else "Balanced")
 
     def _apply_mesh_quality(self, _event=None):
         mode = self.mesh_quality.get()
@@ -373,6 +405,9 @@ class App(tk.Tk):
 
         enabled = self.model is not None and not ({"load", "run"} & self._active.keys())
         self.mesh_quality_combo.configure(state="readonly" if enabled else "disabled")
+        for widget in (self.drs_row.scale, self.drs_row.entry, self.viscous_btn):
+            widget.state(["!disabled"] if enabled else ["disabled"])
+        self.compare_btn.state(["!disabled"] if enabled and self.drs_row.get() > 0 else ["disabled"])
 
         row = self.rows["mesh_detail"]
         adjustable = enabled and row.spec.low < row.spec.high
@@ -494,9 +529,7 @@ class App(tk.Tk):
         row.pack(fill="x", padx=14, pady=5)
         ttk.Label(row, textvariable=self.status, style="Stage.TLabel").pack(side="left")
         
-        if self.solver.placeholder:
-            ttk.Label(row, text="Preview mode | Non-CFD estimates", style="SolverWarning.TLabel",
-                      foreground=C["warn"]).pack(side="right")
+        ttk.Label(row, textvariable=self.range_label, style="SolverWarning.TLabel", foreground=C["warn"]).pack(side="right")
         return bar
 
     # actions
@@ -520,17 +553,30 @@ class App(tk.Tk):
         if not math.isfinite(length) or length <= 0:
             raise ValueError("Invalid model length")
 
-        values = {key: row.get()
-            for key, row in self.rows.items()
-        }
+        values = {key: row.get() for key, row in self.rows.items()}
 
         values["mesh_detail"] = int(values["mesh_detail"])
         values["line_count"] = int(values["line_count"])
 
-        return TestSettings(model_length=length,**values,)
+        values["viscous"] = self.viscous.get()
+        values["drs_opening"] = self.drs_row.get()
+        values["compare_drs"] = self.compare_drs.get()
+        return TestSettings(model_length=length, **values)
+
+    def _check_speed(self):
+        air = calculate_atmosphere(self.rows["altitude"].get(), self.rows["speed"].get())
+        limit = int(air.incompressible_limit_mps)
+        if air.outside_incompressible_range:
+            self.range_label.set(f"Outside incompressible range · Mach {air.mach:.3f} · Use ≤ {limit} m/s")
+            return False
+
+        self.range_label.set(f"Incompressible · Mach ≤ {INCOMPRESSIBLE_MACH_LIMIT:.2f} · Up to {limit} m/s | Research alpha")
+        return True
 
     def start(self):
         if self.model is None or "run" in self._active or "load" in self._active:
+            return
+        if not self._check_speed():
             return
         try:
             settings = self._current_settings()
@@ -560,7 +606,6 @@ class App(tk.Tk):
                 self.status.set("Simulation cancelled")
                 return
 
-        # Existing simulation logic remains unchanged
         self.scene.clear_result()
         self.result = None
         self.out_folder = None
@@ -576,12 +621,17 @@ class App(tk.Tk):
             row.set(row.spec.default)
 
         self.preset.set("Preset")
-        self.mesh_quality.set("Performance")
+        self._configure_mesh_quality()
+        self._configure_drs()
+        self.viscous.set(False)
         self.result = None
         self.out_folder = None
         self._reset_results()
 
-        if self.model is not None:
+        if self.model is not None and self.model.flap_indices is not None:
+            self._preview = self.model.scaled_to(1.0)
+            self.scene.show_model(self._preview, keep_view=True)
+        elif self.model is not None:
             self.scene.clear_result()
 
         self.progress.configure(value=0)
@@ -654,27 +704,20 @@ class App(tk.Tk):
     def _load_job(self, ctx, path):
         ctx.progress(0.2, "Reading file")
 
-        model = (
-            MeshModel.demo()
-            if path is None
-            else MeshModel.from_file(path)
-        )
+        model = MeshModel.from_file(path)
 
         ctx.progress(0.5, "Analyzing geometry")
         diagnostics = analyze_mesh(model)
 
         ctx.progress(0.8, "Building preview")
-        preview = model.scaled_to(1.0).simplified(PREVIEW_FACES)
+        preview = model.scaled_to(1.0).simplified(DISPLAY_FACES)
 
-        interaction = build_preview_interaction(preview)
-        return model, preview, diagnostics, interaction
+        return model, preview, diagnostics
 
     def _run_job(self, ctx, model, settings):
-        result = run_test(self.solver, model, settings, ctx.progress, self.advisor,
-                          prepared_cache=self.mesh_cache)
+        result = run_test(self.solver, model, settings, ctx.progress, self.advisor, self.mesh_cache, run_pair=ctx.run_pair)
         ctx.progress(0.95, "Preparing viewport")
         display = build_display_data(result, self.display_cache.get(result.model))
-        display = replace(display, interaction=build_interaction_display(result, display))
         ctx.progress(0.97, "Saving results")
         return result, write_run(result), display
 
@@ -749,24 +792,27 @@ class App(tk.Tk):
         self._progress_after = self.after(900, self._reset_progress)
         
         if kind == "load":
-            self.model, preview, diagnostics, interaction = value
+            self.model, preview, diagnostics = value
             self.mesh_cache.clear()
             self.display_cache.clear()
 
             self._preview = preview
-            self._preview_interaction = interaction
             self._configure_mesh_quality()
+            self._configure_drs()
             self.mesh_diagnostics = diagnostics
 
             self.result = None
             self.out_folder = None
             self._reset_results()
-            self.scene.show_model(preview, interaction=interaction)
+            self.scene.show_model(preview)
             self._update_model_card()
             self._set_diagnostics(diagnostics)
 
             self.title(f"{APP_NAME} | {APP_STAGE} · {self.model.name}")
-            self.status.set("Model loaded, press Start test")
+            if self.model.flap_indices is not None:
+                self.status.set("DRS loaded · adjust opening under Mesh & flow quality")
+            else:
+                self.status.set("Model loaded, press Start test")
 
         elif kind == "run":
             self.result, self.out_folder, display = value
@@ -799,19 +845,19 @@ class App(tk.Tk):
         if kind == "load":
             self.model = None
             self._preview = None
-            self._preview_interaction = None
             self.mesh_diagnostics = None
 
             self.model_name.configure(text="No model")
             self.model_info.configure(text="Import an stl, obj, ply or off file")
             self._set_diagnostics(None)
             self._configure_mesh_quality()
+            self._configure_drs()
 
             self.title(f"{APP_NAME} | {APP_STAGE}")
 
         try:
             if self._preview is not None:
-                self.scene.show_model(self._preview, keep_view=True, interaction=self._preview_interaction)
+                self.scene.show_model(self._preview, keep_view=True)
             else:
                 self.scene.clear()
 
@@ -900,10 +946,7 @@ class App(tk.Tk):
             return False
 
         try:
-            return (
-                self.result.settings
-                == self._current_settings()
-            )
+            return self.result.settings == self._current_settings()
         except ValueError:
             return False
         
@@ -939,7 +982,7 @@ class App(tk.Tk):
         loading = "load" in self._active
 
         busy = running or loading
-        ready = self.model is not None and not busy
+        ready = self._check_speed() and self.model is not None and not busy
 
         current = self._can_export()
 
@@ -960,9 +1003,13 @@ class App(tk.Tk):
         self._update_mesh_counts()
 
     def _close(self):
-        self.scene.pause()
-        
-        self.pool.cancel_all()
+        if self._closing:
+            return
+        self._closing = True
+        for callback in (self._poll_after, self._progress_after):
+            if callback is not None:
+                self.after_cancel(callback)
+        self.scene.close()
         self.pool.shutdown()
         self.matlab.close()
         self.destroy()

@@ -27,6 +27,9 @@ def write_run(result: TestResult, root: Path = OUTPUT_DIR) -> Path:
             attempt += 1
     write_mat(result, folder / "run.mat")
     write_json(result, folder / "summary.json")
+    if result.closed_result is not None:
+        write_mat(result.closed_result, folder / "closed.mat")
+        write_json(result.closed_result, folder / "closed.json")
     return folder
 
 
@@ -47,8 +50,11 @@ def write_mat(result: TestResult, path) -> None:
         "faces": (model.faces + 1).astype(float),
         "pressure": result.pressure.reshape(-1, 1),
         "cp": result.cp.reshape(-1, 1),
+        "shear_pa": result.shear_pa if result.shear_pa is not None else np.empty((0, 3)),
         "wall_temperature": result.wall_temperature.reshape(-1, 1),
         "streamlines": result.streamlines,
+        "wake": result.wake if result.wake is not None else {},
+        "streamline_times_s": result.streamline_times_s if result.streamline_times_s is not None else np.empty((0, 0)),
         "summary": {**result.summary, "model": model.name},
         "settings": result.settings.as_dict(),
         "provenance": result_provenance(result),
@@ -94,6 +100,10 @@ def write_csv(result: TestResult, path) -> None:
         "cp",
         "wall_temperature_k",
     ]
+
+    if result.shear_pa is not None:
+        table = np.column_stack((table, result.shear_pa))
+        header.extend(["shear_x_pa", "shear_y_pa", "shear_z_pa"])
 
     with Path(path).open("w", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream)

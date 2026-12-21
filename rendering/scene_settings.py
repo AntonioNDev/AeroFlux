@@ -3,12 +3,9 @@
 import numpy as np
 from matplotlib.colors import Normalize
 
-DISPLAY_FACES = 1800  # Static display budget; simulation mesh is kept intact.
-DRAG_FACES = 700  # Maximum triangles while the camera is being moved.
-DRAG_MIN_FACES = 600  # Below this, switching geometry rarely helps.
-FPS = 30
+DISPLAY_FACES = 24000
+FPS = 60
 DURATION = 4.0
-HEAD = 16
 USE_BLITTING = True
 LIGHT = np.array([0.4, -0.5, 0.8]) / np.linalg.norm([0.4, -0.5, 0.8])
 FIELDS = {
@@ -16,7 +13,6 @@ FIELDS = {
     "cp": ("Pressure coefficient", "", "coolwarm"),
     "wall_temperature": ("Wall temperature", "K", "plasma"),
 }
-
 
 def field_normalization(values):
     lo, hi = float(np.min(values)), float(np.max(values))

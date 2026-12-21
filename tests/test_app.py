@@ -23,6 +23,7 @@ from threading import Event as ThreadEvent
     ('model_length', 8),
     ('mesh_detail', 2000),
     ('line_count', 10),
+    ('drs_opening', 3.0), ('viscous', True), ('compare_drs', True),
 ])
 def test_freshness_all_settings(key, value):
     initial = Settings()
@@ -89,12 +90,12 @@ def test_nonuniform_field_preserves_values():
 def test_animation_uses_elapsed_time(elapsed, index):
     assert animation_frame(elapsed, 160) == index
 
-@pytest.mark.parametrize("count", [12, 199, 1200, 5350, 23196])
+@pytest.mark.parametrize("count", [12, 199, 1200, 5350, 23196, 24000, 24001])
 def test_mesh_detail_tracks_imported_geometry(count):
     spec = mesh_detail_spec(count)
     row = SimpleNamespace(spec=spec)
 
-    assert spec.default == min(1200, count)
+    assert spec.default == (count if count <= 24000 else 5000)
     assert spec.low <= spec.default <= spec.high == count
     assert SliderRow._snap(row, count) == count
     assert SliderRow._snap(row, count + 100) == count
@@ -123,13 +124,13 @@ def test_worker_pool_shutdown():
 def test_display_geometry_and_fields_do_not_modify_solver_results(monkeypatch):
     import trimesh
     from formulas.mesh import MeshModel
-    from formulas.placeholder import PlaceholderSolver
+    from formulas.prescribed_solver import PrescribedCpSolver
     from formulas.pipeline import run_test
     from rendering.scene_data import build_display_data, build_display_geometry
 
     source = trimesh.creation.icosphere(subdivisions=2)
     mesh = MeshModel(source.vertices, source.faces)
-    result = run_test(PlaceholderSolver(), mesh, Settings(mesh_detail=320), lambda *_: None)
+    result = run_test(PrescribedCpSolver(), mesh, Settings(mesh_detail=320), lambda *_: None)
     original_pressure = result.pressure.copy()
     original_faces = result.model.faces.copy()
 
@@ -156,11 +157,11 @@ def test_display_geometry_can_be_drawn_by_matplotlib():
     from mpl_toolkits.mplot3d.art3d import Poly3DCollection
     from formulas.mesh import MeshModel
     from formulas.pipeline import run_test
-    from formulas.placeholder import PlaceholderSolver
+    from formulas.prescribed_solver import PrescribedCpSolver
     from rendering.scene_data import build_display_data, build_display_geometry
 
     mesh = MeshModel.demo()
-    result = run_test(PlaceholderSolver(), mesh, Settings(mesh_detail=288), lambda *_: None)
+    result = run_test(PrescribedCpSolver(), mesh, Settings(mesh_detail=288), lambda *_: None)
     display = build_display_data(result, build_display_geometry(result.model))
     fig = Figure(figsize=(3.5, 3), dpi=80)
     canvas = FigureCanvasAgg(fig)
