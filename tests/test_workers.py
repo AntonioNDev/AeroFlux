@@ -3,7 +3,6 @@ import unittest
 
 from ui.worker import JobPool
 
-
 class TestWorkerPairs(unittest.TestCase):
     def setUp(self):
         self.pool = JobPool(workers=2)
@@ -43,8 +42,10 @@ class TestWorkerPairs(unittest.TestCase):
             self.assertTrue(busy.wait(2))
             self.pool.submit("run", lambda ctx: ctx.run_pair(lambda: calls.append(0), lambda: calls.append(12)))
             self.assertEqual(self.completion().type, "done")
+
         finally:
             release.set()
+
         self.pool.shutdown()
         self.assertEqual(calls, [0, 12])
 
@@ -57,6 +58,7 @@ class TestWorkerPairs(unittest.TestCase):
                 started.wait()
                 release.wait(3)
                 ctx.progress(0.5)
+                
             return ctx.run_pair(solve, solve)
 
         self.pool.submit("run", job)
@@ -66,6 +68,22 @@ class TestWorkerPairs(unittest.TestCase):
         self.assertEqual(self.completion().type, "cancelled")
         self.pool.submit("run", lambda ctx: ctx.run_pair(lambda: 0, lambda: 6))
         self.assertEqual(self.completion().payload, (0, 6))
+
+    def test_superseded_result_is_discarded(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        def wait_for_input(ctx):
+            started.set()
+            release.wait(3)
+            return "stale"
+
+        self.pool.submit("load", wait_for_input)
+        self.assertTrue(started.wait(2))
+        self.pool.submit("load", lambda ctx: "current")
+        release.set()
+        events = [self.completion(), self.completion()]
+        self.assertCountEqual([(e.type, e.payload) for e in events], [("cancelled", None), ("done", "current")])
 
     def test_companion_error_reaches_caller(self):
         started = threading.Barrier(2, timeout=3)

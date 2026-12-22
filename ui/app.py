@@ -6,27 +6,31 @@ import math
 import traceback
 from tkinter import filedialog, messagebox, ttk
 
+from formulas import __version__
 from formulas.atmosphere import INCOMPRESSIBLE_MACH_LIMIT, calculate_atmosphere
 from formulas.mesh import EXTENSIONS, MeshModel
 from formulas.drs import OPEN_ANGLE, set_opening
 from formulas.mesh_cache import MeshCache
-from formulas.diagnostics import analyze_mesh
 from formulas.readiness import check_readiness
 from formulas.pipeline import Solver, TestSettings, run_test
 from rendering.export import OUTPUT_DIR, export_file, write_run
 from rendering.matlab_view import MatlabView
 from rendering.scene import FIELDS, SceneView
 from rendering.scene_settings import DISPLAY_FACES
-from rendering.scene_data import DisplayMeshCache, build_display_data
+from rendering.scene_data import DisplayMeshCache, build_display_data, build_display_geometry
 from dataclasses import replace
 
 from . import theme
+from .experiments import compare_saved
+from formulas.refinement import TARGETS, cell_limit, estimate_mib, grid_name
+from formulas.potential import SHAPE
+from formulas.viscous import VISCOUS_SHAPE
 from .theme import COLORS as C
 from .widgets import Collapsible, Segmented, SliderRow, Spec, StatCard
 from .worker import JobPool
 
 APP_NAME = "AeroFlux"
-APP_STAGE = "Public Alpha"
+APP_STAGE = f"v{__version__}"
 APP_DESCRIPTION = "Virtual Aerothermal Wind Tunnel"
 
 SAMPLE_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "assets", "meshes", "STL")
@@ -55,7 +59,7 @@ QUALITY = (
 PRESETS = {
     "Default": {},
     "Takeoff": {"speed": 70, "angle_of_attack": 8},
-    "DRS test": {"speed": 70, "angle_of_attack": 0},
+    "DRS test": {"speed": 40, "angle_of_attack": 0},
     "Low speed": {"speed": 30},
     "High altitude": {"speed": 75, "altitude": 10000, "angle_of_attack": 2},
 }
@@ -74,7 +78,7 @@ STATS = (
     ("cd", "Drag coeff.", "", 1, "{:.3f}"),
     ("cl", "Lift coeff.", "", 1, "{:.3f}"),
     ("max_pressure_pa", "Peak pressure", "kPa", 1e-3, "{:,.1f}"),
-    ("max_temp_k", "Peak wall temp", "K", 1, "{:,.0f}"),
+    ("max_temp_k", "Est. wall temp", "K", 1, "{:,.0f}"),
     ("ambient_temperature_k", "Ambient temp", "K", 1, "{:.2f}"),
     ("ambient_pressure_pa", "Ambient pressure", "kPa", 1e-3, "{:,.2f}"),
     ("air_density_kg_m3", "Air density", "kg/m³", 1, "{:.4f}"),
@@ -114,7 +118,14 @@ class App(tk.Tk):
         self.renderer = tk.StringVar(value="matplotlib")
         self.loop = tk.BooleanVar(value=True)
         self.smoke = tk.BooleanVar(value=True)
+        self.show_paths = tk.BooleanVar(value=True)
         self.viscous = tk.BooleanVar(value=False)
+        self.grid_quality = tk.StringVar(value="Balanced")
+        self.memory_mib = tk.IntVar(value=1024)
+        self.grid_estimate = tk.StringVar()
+        self.grid_lock = tk.BooleanVar(value=False)
+        self._last_grid = None
+        self._cancelling = False
         self.compare_drs = tk.BooleanVar(value=False)
         self.length = tk.StringVar(value="4.0")
         self.preset = tk.StringVar(value="Preset")
@@ -136,14 +147,19 @@ class App(tk.Tk):
         mod = "Command" if self.tk.call("tk", "windowingsystem") == "aqua" else "Control"
         files.add_command(label="Import model…", accelerator=f"{mod}+O", command=self.import_model)
         samples = tk.Menu(files, tearoff=False)
+        
         for label, filename in SAMPLE_MESHES.items():
             samples.add_command(label=label, command=lambda f=filename: self._load(os.path.join(SAMPLE_DIR, f)))
+        
         files.add_cascade(label="Example meshes", menu=samples)
         files.add_separator()
         files.add_command(label="Save data…", accelerator=f"{mod}+S", command=self.save_data)
+        files.add_command(label="Save named snapshot…", command=lambda: self.save_data(snapshot=True))
+        files.add_command(label="Compare saved runs…", command=lambda: compare_saved(self))
         files.add_command(label="Open output folder", command=self.open_output)
         files.add_separator()
         files.add_command(label="Exit", command=self._close)
+        
         bar.add_cascade(label="File", menu=files)
         self.config(menu=bar)
 
@@ -153,6 +169,7 @@ class App(tk.Tk):
         self.bind(f"<{mod}-s>", lambda e: self.save_data())
         self.bind(f"<{mod}-r>", lambda e: self.restart())
         self.bind("<F5>", lambda e: self.start())
+        self.bind("<Escape>", lambda e: self.cancel_run())
         self.bind("<space>", lambda e: self._space(e))
 
     def _space(self, event):
@@ -271,7 +288,6 @@ class App(tk.Tk):
         self.quality.pack(fill="x", pady=(8, 0))
 
         self.mesh_quality = tk.StringVar(value="Balanced")
-
         self.mesh_quality_combo = ttk.Combobox(
             self.quality.body,
             textvariable=self.mesh_quality,
@@ -290,14 +306,35 @@ class App(tk.Tk):
 
         self._add_slider(self.quality.body, QUALITY[1])
         self.rows["line_count"].on_change = self._refresh
+
         panel = self.quality.body
+
         self.viscous_btn = ttk.Checkbutton(panel, text="Viscous flow · Smagorinsky", variable=self.viscous, command=self._refresh)
         self.viscous_btn.pack(anchor="w", pady=4)
+
+        controls = ttk.Frame(panel)
+        controls.pack(fill="x", pady=4)
+
+        self.grid_controls = []
+
+        for i, (label, variable, choices) in enumerate((("Flow grid", self.grid_quality, tuple(TARGETS)), ("Budget (MiB)", self.memory_mib, (512, 768, 1024, 1536, 2048, 4096)),)):
+            controls.columnconfigure(i, weight=1)
+            ttk.Label(controls, text=label).grid(row=0, column=i, sticky="w")
+            combo = ttk.Combobox(controls, textvariable=variable, values=choices, width=10, state="readonly")
+            combo.grid(row=1, column=i, sticky="ew", padx=(0, 6))
+            combo.bind("<<ComboboxSelected>>", lambda _event: self._refresh())
+            self.grid_controls.append(combo)
+        
+        self.lock_btn = ttk.Checkbutton(panel, text="Lock last grid", variable=self.grid_lock, command=self._refresh)
+        self.lock_btn.pack(anchor="w", pady=3)
+        
+        ttk.Label(panel, textvariable=self.grid_estimate, style="Muted.TLabel", wraplength=255).pack(fill="x", pady=(0, 6))
         spec = Spec("drs_opening", "DRS opening", "°", 0, OPEN_ANGLE, OPEN_ANGLE, 0.5, "{:.1f}")
+       
         self.drs_row = SliderRow(panel, spec, on_change=self._drs_changed)
         self.compare_btn = ttk.Checkbutton(panel, text="Compare with closed DRS", variable=self.compare_drs, command=self._refresh)
 
-        self.start_btn = ttk.Button(actions, text="Start test", style="Accent.TButton", command=self.start)
+        self.start_btn = ttk.Button(actions, text="Start test", style="Accent.TButton", command=self._primary_action)
         self.start_btn.pack(fill="x")
         
         second = ttk.Frame(actions)
@@ -346,6 +383,7 @@ class App(tk.Tk):
     def _configure_drs(self):
         self.compare_drs.set(False)
         self.drs_row.set(OPEN_ANGLE)
+
         if self.model is None or self.model.flap_indices is None:
             self.drs_row.pack_forget()
             self.compare_btn.pack_forget()
@@ -353,15 +391,19 @@ class App(tk.Tk):
 
         self.drs_row.pack(fill="x", pady=5)
         self.compare_btn.pack(anchor="w", pady=4)
+
         if not self.quality.opened:
             self.quality.toggle()
 
     def _drs_changed(self):
         if self.model is None or self.model.flap_indices is None or self._active.keys() & {"load", "run"}:
             return
+        
         angle = self.drs_row.get()
+
         if not angle:
             self.compare_drs.set(False)
+
         self._preview = set_opening(self.model, angle).scaled_to(1.0)
         self.result = self.out_folder = None
         self._reset_results()
@@ -402,13 +444,47 @@ class App(tk.Tk):
                 actual += " (previous)"
 
         self.mesh_counts.set(f"Original: {original} · Actual: {actual}")
-
         enabled = self.model is not None and not ({"load", "run"} & self._active.keys())
         self.mesh_quality_combo.configure(state="readonly" if enabled else "disabled")
+
+        for control in self.grid_controls:
+            control.configure(state="readonly" if enabled else "disabled")
+
+        label = "Lock last grid" + (f" · {self._last_grid}" if self._last_grid else "")
+        self.lock_btn.configure(text=label, state="normal" if enabled and self._last_grid else "disabled")
+        self.grid_estimate.set("")
+
+        if self.model is not None:
+            try:
+                settings = self._current_settings()
+            except ValueError:
+                pass
+
+            else:
+                base = VISCOUS_SHAPE if settings.viscous else SHAPE
+                poses = 2 if settings.compare_drs else 1
+                cells = cell_limit(base, settings)
+                minimum = math.prod(base)
+
+                if settings.grid_lock != "auto":
+                    minimum = cells = math.prod(map(int, settings.grid_lock.split("x")))
+
+                low = estimate_mib(minimum, settings, settings.mesh_detail, poses)
+                high = estimate_mib(cells, settings, settings.mesh_detail, poses)
+                amount = str(low) if low == high else f"{low}–{high}"
+                label = f"Estimated solve {amount} MiB" + (" · both poses" if poses == 2 else "")
+
+                if low > settings.memory_mib:
+                    label = f"Grid needs about {low} MiB. Raise budget or reduce detail."
+                elif high > settings.memory_mib:
+                    label += " · refinement capped"
+
+                self.grid_estimate.set(label)
+
         for widget in (self.drs_row.scale, self.drs_row.entry, self.viscous_btn):
             widget.state(["!disabled"] if enabled else ["disabled"])
-        self.compare_btn.state(["!disabled"] if enabled and self.drs_row.get() > 0 else ["disabled"])
 
+        self.compare_btn.state(["!disabled"] if enabled and self.drs_row.get() > 0 else ["disabled"])
         row = self.rows["mesh_detail"]
         adjustable = enabled and row.spec.low < row.spec.high
 
@@ -426,12 +502,15 @@ class App(tk.Tk):
 
         top = ttk.Frame(stage, style="Stage.TFrame")
         top.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 0))
-        fields = [(k, v[0]) for k, v in FIELDS.items()]
+
+        labels = {"cp": "Cp", "wall_temperature": "Est. wall T", "sample_speed_mps": "Speed"}
+        fields = [(k, labels.get(k, v[0])) for k, v in FIELDS.items()]
+
         Segmented(top, fields, self.field, command=lambda: self.scene.set_field(self.field.get())).pack(side="left")
         
-        self.renderer_seg = Segmented(top, [("matplotlib", "Matplotlib"), ("matlab", "MATLAB")],
-                                      self.renderer, command=self._renderer_changed)
+        self.renderer_seg = Segmented(top, [("matplotlib", "Matplotlib"), ("matlab", "MATLAB")], self.renderer, command=self._renderer_changed)
         self.renderer_seg.pack(side="right")
+
         if not MatlabView.installed():
             self.renderer_seg.enable("matlab", False)
 
@@ -440,32 +519,39 @@ class App(tk.Tk):
 
         bottom = ttk.Frame(stage, style="Stage.TFrame")
         bottom.grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 12))
+
         views = ttk.Frame(bottom, style="Stage.TFrame")
         views.pack(fill="x")
+
         for name in ("iso", "side", "top", "front"):
-            ttk.Button(views, text=name.capitalize(), style="Quiet.TButton",
-                       command=lambda n=name: self.scene.view(n)).pack(side="left", padx=(0, 4))
-        ttk.Button(views, text="Fit model", style="Quiet.TButton",
-                   command=lambda: self.scene.fit("model")).pack(side="left", padx=(8, 0))
-        ttk.Button(views, text="Fit flow", style="Quiet.TButton",
-                   command=lambda: self.scene.fit("flow")).pack(side="left", padx=4)
+            ttk.Button(views, text=name.capitalize(), style="Quiet.TButton", command=lambda n=name: self.scene.view(n)).pack(side="left", padx=(0, 4))
+            
+        ttk.Button(views, text="Fit model", style="Quiet.TButton", command=lambda: self.scene.fit("model")).pack(side="left", padx=(8, 0))
+        ttk.Button(views, text="Fit flow", style="Quiet.TButton", command=lambda: self.scene.fit("flow")).pack(side="left", padx=4)
 
         playback = ttk.Frame(bottom, style="Stage.TFrame")
         playback.pack(fill="x", pady=(6, 0))
-        ttk.Checkbutton(playback, text="Smoke trails", variable=self.smoke,
-                        command=lambda: self.scene.set_smoke(self.smoke.get())).pack(side="left")
+
+        ttk.Checkbutton(playback, text="Flow paths", variable=self.show_paths, command=self._toggle_paths).pack(side="left", padx=(0, 8))
+        ttk.Checkbutton(playback, text="Smoke trails", variable=self.smoke, command=lambda: self.scene.set_smoke(self.smoke.get())).pack(side="left")
+        
         self.replay_btn = ttk.Button(playback, text="Replay", command=self.scene.replay)
         self.replay_btn.pack(side="right")
         self.play_btn = ttk.Button(playback, textvariable=self.play_text, width=7, command=self.scene.toggle)
         self.play_btn.pack(side="right", padx=6)
-        ttk.Checkbutton(playback, text="Loop", variable=self.loop,
-                        command=lambda: self.scene.set_loop(self.loop.get())).pack(side="right", padx=8)
+
+        ttk.Checkbutton(playback, text="Loop", variable=self.loop, command=lambda: self.scene.set_loop(self.loop.get())).pack(side="right", padx=8)
         return stage
+
+    def _toggle_paths(self):
+        self.scene.set_paths_visible(self.show_paths.get())
+        self._refresh()
 
     def _build_results(self):
         panel = ttk.Frame(self, width=280)
         panel.grid_propagate(False)
         panel.pack_propagate(False)
+
         inner = ttk.Frame(panel)
         inner.pack(fill="both", expand=True, padx=16, pady=16)
         ttk.Label(inner, text="RESULTS", style="Section.TLabel").pack(anchor="w", pady=(0, 6))
@@ -478,22 +564,21 @@ class App(tk.Tk):
             justify="left",
         )
 
-        self.results_indicator.pack(
-            fill="x",
-            pady=(0, 8),
-        )
+        self.results_indicator.pack(fill="x", pady=(0, 8),)
 
         grid = ttk.Frame(inner)
         grid.pack(fill="x")
         grid.columnconfigure((0, 1), weight=1, uniform="stat")
        
         self.cards = {}
+       
         for i, (key, label, unit, _scale, _fmt) in enumerate(STATS):
             card = StatCard(grid, label, unit)
             card.grid(row=i // 2, column=i % 2, sticky="ew", padx=3, pady=3)
             self.cards[key] = card
 
         ttk.Label(inner, text="ADVISOR", style="Section.TLabel").pack(anchor="w", pady=(16, 6))
+        
         self.geometry_panel = Collapsible(inner, "GEOMETRY DIAGNOSTICS", opened=False)
         self.geometry_panel.pack(fill="x", pady=(16, 8))
         self.diagnostics_text = tk.Text(
@@ -509,24 +594,28 @@ class App(tk.Tk):
             highlightbackground=C["line"],
             font=self.fonts["small"],
         )
+
         self.diagnostics_text.pack(fill="x")
         self._set_diagnostics(None)
 
-        self.advice = tk.Text(inner, height=8, wrap="word", bd=0, highlightthickness=1, padx=10, pady=8,
-                              bg=C["card"], fg=C["text"], highlightbackground=C["line"],
-                              insertbackground=C["text"], font=self.fonts["small"])
+        self.advice = tk.Text(inner, height=8, wrap="word", bd=0, highlightthickness=1, padx=10, pady=8, bg=C["card"], fg=C["text"], highlightbackground=C["line"], insertbackground=C["text"], font=self.fonts["small"])
         self.advice.pack(fill="both", expand=True)
+        
         self._set_advice([])
+        
         self.folder_btn = ttk.Button(inner, text="Open output folder", command=self.open_output)
         self.folder_btn.pack(fill="x", pady=(10, 0))
+        
         return panel
 
     def _build_statusbar(self):
         bar = tk.Frame(self, bg=C["bg"])
+        
         self.progress = ttk.Progressbar(bar, maximum=100)
         self.progress.pack(fill="x")
         row = tk.Frame(bar, bg=C["bg"])
         row.pack(fill="x", padx=14, pady=5)
+        
         ttk.Label(row, textvariable=self.status, style="Stage.TLabel").pack(side="left")
         
         ttk.Label(row, textvariable=self.range_label, style="SolverWarning.TLabel", foreground=C["warn"]).pack(side="right")
@@ -536,14 +625,17 @@ class App(tk.Tk):
     def import_model(self):
         if "run" in self._active:
             return
+        
         kinds = " ".join(f"*{e}" for e in EXTENSIONS)
         path = filedialog.askopenfilename(title="Import model", filetypes=[("3D models", kinds), ("All files", "*.*")])
+        
         if path:
             self._load(path)
 
     def _load(self, path):
         if "run" in self._active:
             return
+        
         self._submit("load", self._load_job, path)
         self._progress(0.05, "Loading model")
 
@@ -557,15 +649,19 @@ class App(tk.Tk):
 
         values["mesh_detail"] = int(values["mesh_detail"])
         values["line_count"] = int(values["line_count"])
-
         values["viscous"] = self.viscous.get()
+        values["grid_quality"] = self.grid_quality.get()
+        values["grid_lock"] = self._last_grid if self.grid_lock.get() and self._last_grid else "auto"
+        values["memory_mib"] = self.memory_mib.get()
         values["drs_opening"] = self.drs_row.get()
         values["compare_drs"] = self.compare_drs.get()
+
         return TestSettings(model_length=length, **values)
 
     def _check_speed(self):
         air = calculate_atmosphere(self.rows["altitude"].get(), self.rows["speed"].get())
         limit = int(air.incompressible_limit_mps)
+
         if air.outside_incompressible_range:
             self.range_label.set(f"Outside incompressible range · Mach {air.mach:.3f} · Use ≤ {limit} m/s")
             return False
@@ -573,11 +669,18 @@ class App(tk.Tk):
         self.range_label.set(f"Incompressible · Mach ≤ {INCOMPRESSIBLE_MACH_LIMIT:.2f} · Up to {limit} m/s | Research alpha")
         return True
 
+    def _primary_action(self):
+        if "run" in self._active:
+            self.cancel_run()
+        else:
+            self.start()
+
     def start(self):
         if self.model is None or "run" in self._active or "load" in self._active:
             return
         if not self._check_speed():
             return
+        
         try:
             settings = self._current_settings()
         except ValueError:
@@ -585,7 +688,6 @@ class App(tk.Tk):
             return
 
         readiness = check_readiness(self.model, settings, diagnostics=self.mesh_diagnostics)
-
         if not readiness.can_run:
             messagebox.showerror(
                 "Simulation Configuration Error",
@@ -613,9 +715,19 @@ class App(tk.Tk):
         self._submit("run", self._run_job, self.model, settings)
         self._progress(0.0, "Starting")
 
+    def cancel_run(self):
+        if "run" not in self._active or self._cancelling:
+            return
+        
+        self._cancelling = True
+        self.pool.cancel("run")
+        self.status.set("Cancelling simulation…")
+        self._refresh()
+
     def restart(self):
         self.pool.cancel_all()
         self._active.clear()
+        self._cancelling = False
 
         for row in self.rows.values():
             row.set(row.spec.default)
@@ -624,6 +736,10 @@ class App(tk.Tk):
         self._configure_mesh_quality()
         self._configure_drs()
         self.viscous.set(False)
+        self.grid_quality.set("Balanced")
+        self.memory_mib.set(1024)
+        self.grid_lock.set(False)
+        self._last_grid = None
         self.result = None
         self.out_folder = None
         self._reset_results()
@@ -638,18 +754,17 @@ class App(tk.Tk):
         self.status.set("Ready" if self.model else "Import a model to begin")
         self._refresh()
 
-    def save_data(self):
+    def save_data(self, snapshot=False):
         if not self._can_export():
             self.status.set("No current results available for export.")
             return
 
-        result = self.result
-        
+        result = self.result        
         path = filedialog.asksaveasfilename(
-            title="Save data",
-            defaultextension=".csv",
+            title="Save named snapshot" if snapshot else "Save data",
+            defaultextension=".json" if snapshot else ".csv",
             initialfile=self.result.model.name,
-            filetypes=[
+            filetypes=[("Experiment snapshot", "*.json")] if snapshot else [
                 ("CSV table", "*.csv"),
                 ("JSON summary", "*.json"),
                 ("MATLAB data", "*.mat"),
@@ -664,8 +779,17 @@ class App(tk.Tk):
             self.status.set("Results changed during export selection")
             return
         
+        if snapshot and not path.lower().endswith(".json"):
+            messagebox.showerror("Cannot save snapshot", "Choose a JSON filename.")
+            return
+        
         if path.lower().endswith(".png"):
-            self.scene.snapshot(path)
+            try:
+                self.scene.snapshot(path)
+            except (OSError, RuntimeError, ValueError) as exc:
+                self._report_job_error("screenshot", exc)
+                return
+            
             self.status.set(f"Saved {os.path.basename(path)}")
         else:
             self._submit("save", self._save_job, result, path, supersede=False)
@@ -673,6 +797,7 @@ class App(tk.Tk):
     def open_output(self):
         target = self.out_folder or OUTPUT_DIR
         target.mkdir(parents=True, exist_ok=True)
+
         if sys.platform == "win32":
             os.startfile(target)
         elif sys.platform == "darwin":
@@ -697,6 +822,8 @@ class App(tk.Tk):
 
         for spec in STRENGTH:
             self.rows[spec.key].set(values.get(spec.key, spec.default))
+        if self.preset.get() == "DRS test" and self.model is not None and self.model.flap_indices is not None:
+            self.length.set(f"{self.model.length:g}")
 
         self._refresh()
 
@@ -707,10 +834,10 @@ class App(tk.Tk):
         model = MeshModel.from_file(path)
 
         ctx.progress(0.5, "Analyzing geometry")
-        diagnostics = analyze_mesh(model)
+        diagnostics = model.diagnostics
 
         ctx.progress(0.8, "Building preview")
-        preview = model.scaled_to(1.0).simplified(DISPLAY_FACES)
+        preview = build_display_geometry(model.scaled_to(1.0)).mesh
 
         return model, preview, diagnostics
 
@@ -719,7 +846,8 @@ class App(tk.Tk):
         ctx.progress(0.95, "Preparing viewport")
         display = build_display_data(result, self.display_cache.get(result.model))
         ctx.progress(0.97, "Saving results")
-        return result, write_run(result), display
+        folder = write_run(result, checkpoint=lambda: ctx.progress(0.99, "Finishing run"))
+        return result, folder, display
 
     def _save_job(self, ctx, result, path):
         export_file(result, path)
@@ -743,7 +871,7 @@ class App(tk.Tk):
 
     def _poll(self):
         """
-            Nested §finally§ blocks ensures that if processing one 
+            Nested finally blocks ensures that if processing one 
             event fails, we still restore the polling lifecycle.
         """
         self._poll_after = None
@@ -753,10 +881,13 @@ class App(tk.Tk):
                 if self._active.get(ev.kind) != ev.ticket:
                     continue
                 if ev.type == "progress":
-                    self._progress(*ev.payload)
+                    if ev.kind != "run" or not self._cancelling:
+                        self._progress(*ev.payload)
                     continue
 
                 del self._active[ev.kind]
+                if ev.kind == "run":
+                    self._cancelling = False
 
                 if ev.type == "done":
                     try:
@@ -774,9 +905,11 @@ class App(tk.Tk):
 
                 else:
                     self.progress.configure(value=0)
+                    self.status.set("Simulation cancelled" if ev.kind == "run" else "Cancelled")
         finally:
             try:
                 self._refresh()
+
             finally:
                 if self._active:
                     self._poll_after = self.after(POLL_INTERVAL_MS, self._poll)
@@ -793,7 +926,12 @@ class App(tk.Tk):
         
         if kind == "load":
             self.model, preview, diagnostics = value
+            self.grid_lock.set(False)
+            self._last_grid = None
             self.mesh_cache.clear()
+
+            if hasattr(self.solver, "flow_cache"):
+                self.solver.flow_cache.clear()
             self.display_cache.clear()
 
             self._preview = preview
@@ -809,6 +947,7 @@ class App(tk.Tk):
             self._set_diagnostics(diagnostics)
 
             self.title(f"{APP_NAME} | {APP_STAGE} · {self.model.name}")
+
             if self.model.flap_indices is not None:
                 self.status.set("DRS loaded · adjust opening under Mesh & flow quality")
             else:
@@ -816,6 +955,9 @@ class App(tk.Tk):
 
         elif kind == "run":
             self.result, self.out_folder, display = value
+            if "grid_nx" in self.result.summary:
+                self._last_grid = grid_name(self.result.summary)
+
             self.scene.show_result(self.result, autoplay=self._results_are_current(), display=display)
             self._show_results(self.result)
 
@@ -890,10 +1032,12 @@ class App(tk.Tk):
     def _set_advice(self, lines):
         self.advice.configure(state="normal")
         self.advice.delete("1.0", "end")
+
         if lines:
             self.advice.insert("1.0", "\n\n".join(lines))
         else:
             self.advice.insert("1.0", "") # Label for the Advisor
+
         self.advice.configure(state="disabled")
 
     def _set_diagnostics(self, report):
@@ -903,7 +1047,9 @@ class App(tk.Tk):
 
         if report is None:
             content = "Import a model to view diagnostics."
+
         else:
+            crossings = "not scanned (size limit)" if report.crossings is None else report.crossings
             content = (
                 f"Vertices: {report.vertices:,}\n"
                 f"Triangles: {report.faces:,}\n"
@@ -911,6 +1057,8 @@ class App(tk.Tk):
                 f"Boundary edges: {report.boundary_edges}\n"
                 f"Non-manifold edges: {report.non_manifold_edges}\n"
                 f"Inconsistent edges: {report.inconsistent_edges}\n"
+                f"Duplicate faces: {report.duplicate_faces:,}\n"
+                f"Strict crossings: {crossings}\n"
                 f"Minimum angle: {report.minimum_angle:.2f}°\n"
                 f"Max aspect ratio: {report.maximum_aspect_ratio:.2f}\n"
                 f"Poor-quality faces: {report.poor_quality_faces}\n\n"
@@ -929,13 +1077,17 @@ class App(tk.Tk):
     def _update_model_card(self):
         if self.model is None:
             return
+        
         m = self.model
+
         try:
             length = float(self.length.get())
             scale = length / m.length
             size = " × ".join(f"{d * scale:.2f}" for d in m.extent)
+
         except (ValueError, ZeroDivisionError):
             size = "—"
+
         name = m.name if len(m.name) < 26 else m.name[:23] + "…"
         self.model_name.configure(text=name)
         tight = "watertight" if m.is_watertight else "open mesh"
@@ -947,6 +1099,7 @@ class App(tk.Tk):
 
         try:
             return self.result.settings == self._current_settings()
+        
         except ValueError:
             return False
         
@@ -989,16 +1142,18 @@ class App(tk.Tk):
         if not current:
             self.scene.pause()
 
-        playable = current and self.scene.has_flow
+        playable = current and self.scene.has_flow and self.show_paths.get()
         
-        self.start_btn.state(["!disabled"] if ready else ["disabled"])
+        cancellable = running and not self._cancelling
+        self.start_btn.state(["!disabled"] if ready or cancellable else ["disabled"])
         self.import_btn.state(["disabled"] if busy else ["!disabled"])
         self.save_btn.state(["!disabled"] if current else ["disabled"])
        
         for btn in (self.play_btn, self.replay_btn):
             btn.state(["!disabled"] if playable else ["disabled"])
         
-        self.start_btn.configure(text="Running…" if running else "Start test")
+        label = "Cancelling…" if self._cancelling else "Cancel test" if running else "Start test"
+        self.start_btn.configure(text=label)
         self._update_results_status()
         self._update_mesh_counts()
 
@@ -1006,10 +1161,19 @@ class App(tk.Tk):
         if self._closing:
             return
         self._closing = True
+
         for callback in (self._poll_after, self._progress_after):
             if callback is not None:
                 self.after_cancel(callback)
+
         self.scene.close()
         self.pool.shutdown()
-        self.matlab.close()
-        self.destroy()
+
+        try:
+            self.matlab.close()
+        finally:
+            if sys.platform == "darwin" and self.attributes("-fullscreen") in (True, 1, "1"):
+                self.attributes("-fullscreen", False)
+                self.after(500, self.destroy)
+            else:
+                self.destroy()

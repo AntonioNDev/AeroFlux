@@ -29,13 +29,11 @@ def test_prescribed_solver_calculates_aerodynamic_loads():
     assert result.cp.shape == (1,)
     assert result.streamlines.shape == (0, 0, 3)
 
-
 def test_prescribed_solver_rejects_wrong_cp_shape():
     solver = PrescribedCpSolver(cp=np.array([0.2, 0.5]), reference_area_m2=0.5)
    
     with pytest.raises(ValueError, match='Cp array'):
         solver.run(make_triangle(), SimulationSettings(speed=20.0), progress)
-
 
 def test_prescribed_solver_rejects_zero_speed():
     solver = PrescribedCpSolver(cp=np.array([-1.0]), reference_area_m2=0.5)
@@ -43,9 +41,7 @@ def test_prescribed_solver_rejects_zero_speed():
     with pytest.raises(ValueError, match='positive airflow speed'):
         solver.run(make_triangle(), SimulationSettings(speed=0.0), progress)
 
-
 # Solver contracts and flow orientations
-
 @pytest.mark.parametrize('angle_of_attack,sideslip', [
     (0.0, 0.0),
     (45.0, 0.0),
@@ -63,7 +59,6 @@ def test_prescribed_solver_supports_flow_orientations(angle_of_attack, sideslip)
         assert np.isfinite(result.summary[key])
         assert result.summary[key] == pytest.approx(0.0, abs=1e-08)
 
-
 def test_prescribed_solver_reports_its_limitations():
     model = MeshModel.demo()
     solver = PrescribedCpSolver(cp=np.zeros(len(model.faces)), reference_area_m2=1.0)
@@ -73,7 +68,6 @@ def test_prescribed_solver_reports_its_limitations():
     assert result.streamlines.size == 0
     assert any(('supplied' in msg.lower() for msg in result.advice))
     assert any(('not calculated' in msg.lower() for msg in result.advice))
-
 
 def test_surface_cp_solver_returns_estimates_and_flow():
     model = MeshModel.demo()
@@ -90,9 +84,7 @@ def test_surface_cp_solver_returns_estimates_and_flow():
     assert np.all(np.isfinite(result.pressure))
     assert np.all(np.isfinite(result.streamlines))
 
-
 # Pressure loads on a multi-face geometry
-
 def test_prescribed_pressure_load_on_demo_mesh():
     """Verify pressure loads on a multi-face demo mesh."""
     model = MeshModel.demo()
@@ -109,15 +101,14 @@ def test_prescribed_pressure_load_on_demo_mesh():
     assert np.isfinite(result.summary['drag_n'])
     assert np.isfinite(result.summary['lift_n'])
     assert np.isfinite(result.summary['cd'])
+
     atmosphere = calculate_atmosphere(settings.altitude, settings.speed)
     q = 0.5 * atmosphere.density_kg_m3 * settings.speed ** 2
     expected_force = -cp[face_index] * q * model.face_areas[face_index] * model.face_normals[face_index]
     expected_drag = np.dot(expected_force, settings.wind)
     assert result.summary['drag_n'] == pytest.approx(expected_drag)
 
-
 # Verification solver provenance
-
 def test_prescribed_solver_stays_verification_only():
     model = MeshModel.demo()
     result = run_test(PrescribedCpSolver(np.zeros(len(model.faces)), 1.0), model, SimulationSettings(), lambda *_: None)

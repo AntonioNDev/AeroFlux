@@ -161,6 +161,7 @@ class TracerCollection(FlowCollection):
     def __init__(self, flow, times, length, color):
         ramp = [to_rgba(color, a) for a in (0.12, 0.30, 0.54, 0.84)]
         super().__init__(flow, colors=ramp, linewidths=1.55)
+
         self.times = times
         self.period = max(np.median(times[:, -1]) / 3, times[:, -1].max() / 24)
         self.phase = 0.0
@@ -176,15 +177,19 @@ class TracerCollection(FlowCollection):
         now = (self.offset + self.phase * 3) % 1
         starts = now[:, None] + self.packets
         i, j = np.where((starts >= 0) & (starts + self.trail[0] <= self.times[:, -1:] / self.period))
+
         sample = starts[i, j, None] + self.trail
         sample = np.clip(sample, 0, self.times[i, -1:] / self.period)
+
         index = np.searchsorted(self.lookup, sample + self.base[i, None])
         index = np.clip(index - i[:, None] * self.times.shape[1], 1, self.times.shape[1] - 1)
+
         rows = i[:, None]
         t0, t1 = self.times[rows, index - 1], self.times[rows, index]
         weight = (sample * self.period - t0) / (t1 - t0)
         a, b = points[rows, index - 1, :2], points[rows, index, :2]
         xy = a + weight[..., None] * (b - a)
+
         return xy[:, self.sections].reshape(-1, 4, 2)
 
     def do_3d_projection(self):
@@ -193,4 +198,37 @@ class TracerCollection(FlowCollection):
             self.set_segments(self._streaks(points))
             self.previous = points
             self.last_phase = self.phase
+
+        return 0.0
+
+
+class WakeCollection(FlowCollection):
+    """Replay evolving pathlines on their solver clock."""
+    def __init__(self, flow, times, length, color):
+        ramp = [to_rgba(color, a) for a in (0.18, 0.40, 0.68, 0.95)]
+        super().__init__(flow, colors=ramp, linewidths=1.55)
+        self.times = times / times[-1]
+        self.trail = 0.035 + 0.035 * min(length, 2)
+        self.phase = 0.0
+        self.last_phase = None
+
+    def do_3d_projection(self):
+        points = self.flow.project(self.axes.M)
+        if self.previous is points and self.last_phase == self.phase:
+            return 0.0
+
+        stop = np.clip(np.searchsorted(self.times, self.phase), 1, len(self.times) - 1)
+        start = min(stop - 1, np.searchsorted(self.times, self.phase - self.trail))
+
+        weight = (self.phase - self.times[stop - 1]) / (self.times[stop] - self.times[stop - 1])
+        xy = points[:, start:stop + 1, :2].copy()
+        xy[:, -1] = xy[:, -2] + weight * (xy[:, -1] - xy[:, -2])
+
+        edges = np.linspace(0, stop - start, 5).round().astype(int)
+        sections = [xy[:, a:b + 1] for a, b in zip(edges, edges[1:])]
+        
+        self.set_segments([line for track in zip(*sections) for line in track])
+        self.previous = points
+        self.last_phase = self.phase
+
         return 0.0

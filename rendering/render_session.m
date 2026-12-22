@@ -29,7 +29,7 @@ annotation(fig, 'textbox', [0.30 0.93 0.66 0.06], ...
     'FitBoxToText', 'off');
 
 fields = {'pressure', 'cp', 'wall_temperature'};
-labels = {'Pressure (Pa)', 'Cp', 'Wall temperature (K)'};
+labels = {'Pressure (Pa)', 'Cp', 'Estimated wall temperature (K)'};
 maps = {@parula, @cool, @hot};
 
 body = patch(ax, 'Faces', d.faces, 'Vertices', d.vertices, ...
@@ -68,6 +68,12 @@ end
         body.FaceVertexCData = d.(fields{idx});
         colormap(ax, maps{idx}(256));
         cb.Label.String = labels{idx};
-        clim(ax, [min(body.FaceVertexCData) max(body.FaceVertexCData) + eps]);
+        lo = min(body.FaceVertexCData);
+        hi = max(body.FaceVertexCData);
+        if hi == lo
+            lo = lo - 0.5;
+            hi = hi + 0.5;
+        end
+        clim(ax, [lo hi]);
     end
 end

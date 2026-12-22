@@ -12,15 +12,12 @@ from formulas.prescribed_solver import PrescribedCpSolver
 from formulas.readiness import check_readiness, validate_geometry, validate_settings
 from formulas.thermal import adiabatic_wall_temperature, recovery_factor, stagnation_temperature
 
-
 # Configuration and geometry readiness
-
 def test_default_settings_are_valid():
     report = validate_settings(SimulationSettings())
 
     assert report.can_run
     assert report.errors == []
-
 
 @pytest.mark.parametrize("changes,label", [
     ({"speed": -50}, "Airspeed"), ({"model_length": 0}, "Model length"),
@@ -36,7 +33,6 @@ def test_invalid_settings(changes, label):
     assert not report.can_run
     assert any(label.lower() in error.lower() for error in report.errors)
 
-
 def test_multiple_invalid_settings():
     settings = SimulationSettings(speed=-20.0, model_length=0.0, line_count=-3)
     report = validate_settings(settings)
@@ -44,13 +40,11 @@ def test_multiple_invalid_settings():
     assert len(report.errors) == 3
     assert not report.can_run
 
-
 def test_missing_geometry_is_rejected():
     report = validate_geometry(None)
 
     assert not report.can_run
     assert report.errors
-
 
 def test_open_geometry_produces_warning():
     vertices = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=float)
@@ -59,7 +53,6 @@ def test_open_geometry_produces_warning():
 
     assert report.can_run
     assert any(('boundary' in warning.lower() for warning in report.warnings))
-
 
 def test_readiness_combines_errors_and_warnings():
     vertices = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=float)
@@ -71,9 +64,7 @@ def test_readiness_combines_errors_and_warnings():
     assert report.errors
     assert report.warnings
 
-
 # Reject invalid requests before running a solver
-
 class TrackingSolver(Solver):
     name = 'tracking'
 
@@ -83,7 +74,6 @@ class TrackingSolver(Solver):
     def run(self, model, settings, progress):
         self.called = True
         return None
-
 
 def test_pipeline_rejects_invalid_settings():
     solver = TrackingSolver()
@@ -95,7 +85,6 @@ def test_pipeline_rejects_invalid_settings():
 
     assert not solver.called
 
-
 def test_pipeline_rejects_missing_mesh():
     solver = TrackingSolver()
     settings = SimulationSettings()
@@ -105,9 +94,7 @@ def test_pipeline_rejects_missing_mesh():
 
     assert not solver.called
 
-
 # Atmospheric references independent of solver
-
 class AtmosphereTestSolver(Solver):
     name = 'atmosphere-test-solver'
 
@@ -118,7 +105,6 @@ class AtmosphereTestSolver(Solver):
             model=model, settings=settings, pressure=np.zeros(count), cp=np.zeros(count),
             wall_temperature=np.zeros(count), streamlines=np.empty((0, 0, 3)),
         )
-
 
 def test_pipeline_attaches_atmosphere():
     model = MeshModel.demo()
@@ -132,7 +118,6 @@ def test_pipeline_attaches_atmosphere():
     assert result.summary['air_density_kg_m3'] == pytest.approx(result.atmosphere.density_kg_m3)
     assert result.summary['ambient_pressure_pa'] == pytest.approx(result.atmosphere.pressure_pa)
 
-
 def test_pipeline_uses_selected_speed():
     model = MeshModel.demo()
     result_slow = run_test(AtmosphereTestSolver(), model, SimulationSettings(speed=100.0), lambda value, message: None)
@@ -141,9 +126,7 @@ def test_pipeline_uses_selected_speed():
     assert result_fast.atmosphere.mach == pytest.approx(2.0 * result_slow.atmosphere.mach)
     assert result_fast.atmosphere.density_kg_m3 == pytest.approx(result_slow.atmosphere.density_kg_m3)
 
-
 # Thermal references in completed results
-
 def test_pipeline_includes_thermal_references():
     model = MeshModel.demo()
     settings = SimulationSettings(speed=200.0, altitude=1000.0, model_length=4.0, mesh_detail=1200)
@@ -165,12 +148,9 @@ def test_pipeline_includes_thermal_references():
     
     assert result.summary['adiabatic_wall_reference_k'] == pytest.approx(expected_wall_reference)
 
-
 # Prescribed solver integration
-
 def progress(value, message):
     pass
-
 
 def test_prescribed_solver_pipeline():
     """Verify integration with run_test()."""

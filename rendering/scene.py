@@ -1,4 +1,6 @@
 from math import ceil
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import matplotlib
 
@@ -6,7 +8,7 @@ import numpy as np
 from matplotlib import cm
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
-from .projection import MeshCollection, FlowCollection, FlowProjection, TracerCollection
+from .projection import MeshCollection, FlowCollection, FlowProjection, TracerCollection, WakeCollection
 from tkinter import ttk
 from time import perf_counter
 from formulas.provenance import result_provenance
@@ -44,11 +46,13 @@ class SceneView(ttk.Frame):
         self._model_bounds = None
         self._flow_bounds = None
         self.smoke = True
+        self.paths_visible = True
         self.smoke_artist = None
+        self.wake_artist = None
 
         self.fig = Figure(facecolor=colors["bg"])
         self.ax = self.fig.add_axes([0.0, 0.0, 0.88, 1.0], projection="3d", computed_zorder=False)
-        self.cax = self.fig.add_axes([0.9, 0.22, 0.014, 0.56])
+        self.cax = self.fig.add_axes([0.862, 0.22, 0.014, 0.56])
         self.canvas = FigureCanvasTkAgg(self.fig, master=self)
         self.canvas.get_tk_widget().configure(bg=colors["bg"], highlightthickness=0)
         self.canvas.get_tk_widget().pack(fill="both", expand=True)
@@ -68,6 +72,7 @@ class SceneView(ttk.Frame):
         self.ax.set_axis_off()
         self.cax.set_facecolor(self.c["bg"])
         self.cax.tick_params(colors=self.c["muted"], labelsize=8, length=2)
+        
         for spine in self.cax.spines.values():
             spine.set_visible(False)
 
@@ -89,6 +94,7 @@ class SceneView(ttk.Frame):
     def clear_result(self):
         self._stop_timer()
         self.result = None
+
         if self.mesh is not None:
             mesh = self._display.geometry.mesh if self._display is not None else self.mesh
             self.show_model(mesh, keep_view=True)
@@ -108,8 +114,10 @@ class SceneView(ttk.Frame):
         self._set_bounds(mesh.bounds, reset=not keep_view)
         self._poly = self._make_poly(mesh)
         self._paint(None)
+
         if not keep_view:
             self.view("iso")
+
         self.canvas.draw_idle()
         self.on_play_state(False)
 
@@ -118,7 +126,16 @@ class SceneView(ttk.Frame):
         if self.result is None:
             return False
         lines = self.result.streamlines
+        wake = self.result.wake
+        if wake and len(wake.get("tracer_positions_m", ())):
+            return True
         return lines.ndim == 3 and lines.shape[0] > 0 and lines.shape[1] > 1
+
+    @property
+    def _last_frame(self):
+        if self.head is not None:
+            return self.result.streamlines.shape[1] - 1
+        return len(self.wake_artist.times) - 1
 
     def show_result(self, result, autoplay=True, display: DisplayData | None = None):
         self._stop_timer()
@@ -132,13 +149,14 @@ class SceneView(ttk.Frame):
         self._flow_bounds = self._model_bounds.copy()
 
         lines = result.streamlines
+        wake = result.wake
+        tracks = wake.get("tracer_positions_m") if wake else None
 
-        if self.has_flow:
-            points = lines.reshape(-1, 3)
-            self._flow_bounds = np.array([
-                np.minimum(self._model_bounds[0], points.min(axis=0)),
-                np.maximum(self._model_bounds[1], points.max(axis=0)),
-            ])
+        for paths in (lines, tracks):
+            if paths is not None and paths.size:
+                points = paths.reshape(-1, 3)
+                self._flow_bounds[0] = np.minimum(self._flow_bounds[0], points.min(axis=0))
+                self._flow_bounds[1] = np.maximum(self._flow_bounds[1], points.max(axis=0))
 
         self._set_bounds(self._model_bounds, reset=False)
         draw_mesh = display.geometry.mesh if display is not None else result.model
@@ -150,36 +168,64 @@ class SceneView(ttk.Frame):
         if display is not None and display.geometry.reduced:
             note += f" | Display: {len(draw_mesh.faces):,}/{len(result.model.faces):,} faces"
 
-        self.notice.set_text(note)
+        self._duration = float(np.clip(DURATION * 120 / result.settings.speed, 1.5, 12))
+        if lines.ndim == 3 and len(lines) and lines.shape[1] > 1:
+            self._add_streamlines(result)
+
+        else:
+            self.hint.set_text("No through paths · check geometry or seed density")
+
+        if tracks is not None and len(tracks):
+            pathlines = FlowProjection(tracks, self._poly)
+
+            self.wake_artist = WakeCollection(pathlines, wake["tracer_times_s"], result.settings.turbulence, self.c["warn"])
+            self._animated.append(self.wake_artist)
+            self.ax.add_collection(self.wake_artist, autolim=False)
+            
+            note += "\nBlue · final field     Amber · transient wake" if self.head else "\nAmber · transient wake"
+
+        if self.head is not None and self.wake_artist is None:
+            note += "\nBlue · final-field paths"
+
+        if result.summary.get("gap_target_missed") or result.summary.get("narrow_gaps"):
+            note += "   ·   Limited gap resolution"
+
+        self._flow_notice = note
+        self.set_paths_visible(self.paths_visible)
 
         if not self.has_flow:
             self.on_play_state(False)
             self._redraw()
             return
 
-        flow = FlowProjection(lines, self._poly)
-        times = result.streamline_times_s
-        if times is None:
-            times = np.broadcast_to(np.linspace(0, 1, lines.shape[1]), lines.shape[:2])
-
-        self._duration = float(np.clip(DURATION * 120 / result.settings.speed, 1.5, 12))
-        density = min(1.0, 7 / result.settings.line_count)
-        self.smoke_artist = FlowCollection(flow, colors=self.c["flow"], linewidths=5, alpha=0.055 * density)
-        self.tail = FlowCollection(flow, colors=self.c["flow"], linewidths=0.8, alpha=0.31 * density)
-        self.head = TracerCollection(flow, times, result.settings.turbulence, self.c["flow_hot"])
-        self.smoke_artist.set_visible(self.smoke)
-        self._animated = [self.head]
-        for artist in (self.smoke_artist, self.tail, self.head):
-            self.ax.add_collection(artist, autolim=False)
-
-        if autoplay:
+        if autoplay and self.paths_visible:
             self.replay()
+
         else:
-            self._frame = lines.shape[1] - 1
+            self._frame = self._last_frame
             self._elapsed = self._duration
             self._apply_frame()
             self.on_play_state(False)
             self._redraw()
+
+    def _add_streamlines(self, result):
+        lines = result.streamlines
+        flow = FlowProjection(lines, self._poly)
+        times = result.streamline_times_s
+
+        if times is None:
+            times = np.broadcast_to(np.linspace(0, 1, lines.shape[1]), lines.shape[:2])
+
+        density = min(1.0, 7 / result.settings.line_count)
+
+        self.smoke_artist = FlowCollection(flow, colors=self.c["flow"], linewidths=5, alpha=0.055 * density)
+        self.tail = FlowCollection(flow, colors=self.c["flow"], linewidths=0.8, alpha=0.31 * density)
+        self.head = TracerCollection(flow, times, result.settings.turbulence, self.c["flow_hot"])
+        self.smoke_artist.set_visible(self.smoke)
+        self._animated.append(self.head)
+
+        for artist in (self.smoke_artist, self.tail, self.head):
+            self.ax.add_collection(artist, autolim=False)
 
     def fit(self, area="model"):
         bounds = self._flow_bounds if area == "flow" else self._model_bounds
@@ -187,10 +233,24 @@ class SceneView(ttk.Frame):
             self._set_bounds(bounds)
             self._redraw()
 
+    def set_paths_visible(self, enabled):
+        self.paths_visible = bool(enabled)
+        if not enabled:
+            self.pause()
+        if self.result is None:
+            return
+        for artist in (self.tail, self.head, self.wake_artist):
+            if artist is not None:
+                artist.set_visible(self.paths_visible)
+        if self.smoke_artist is not None:
+            self.smoke_artist.set_visible(self.paths_visible and self.smoke)
+        self.notice.set_text(self._flow_notice if enabled else self._flow_notice.split("\n")[0] + "  |  Paths hidden")
+        self._redraw()
+
     def set_smoke(self, enabled):
         self.smoke = bool(enabled)
         if self.smoke_artist is not None and self.has_flow:
-            self.smoke_artist.set_visible(self.smoke)
+            self.smoke_artist.set_visible(self.smoke and self.paths_visible)
             self._apply_frame()
             self._redraw()
 
@@ -213,7 +273,11 @@ class SceneView(ttk.Frame):
         self._set_animated(False)
 
         try:
-            self.fig.savefig(path, dpi=160, facecolor=self.fig.get_facecolor())
+            target = Path(path)
+            with TemporaryDirectory(dir=target.parent) as folder:
+                pending = Path(folder) / target.name
+                self.fig.savefig(pending, dpi=160, facecolor=self.fig.get_facecolor())
+                pending.replace(target)
 
         finally:
             self._set_animated(animated)
@@ -252,7 +316,7 @@ class SceneView(ttk.Frame):
         if self._timer is not None:
             self.pause()
 
-        elif self._frame >= self.result.streamlines.shape[1] - 1:
+        elif self._frame >= self._last_frame:
             self.replay()
 
         else:
@@ -285,18 +349,22 @@ class SceneView(ttk.Frame):
     def _paint(self, field):
         mesh = self._display.geometry.mesh if self._display is not None else self.mesh
 
-        if field is None or self.result is None:
+        unavailable = field is not None and self.result is not None and getattr(self.result, field) is None
+        if field is None or self.result is None or unavailable:
+            self.hud.set_text(self.mesh.name + (" · Field unavailable" if unavailable else ""))
             if self._display is not None:
                 colors = self._display.plain_colors
             else:
                 colors = plain_colors(mesh)
             self.cax.set_visible(False)
+
         else:
             title, unit, palette = FIELDS[field]
             values = getattr(self.result, field)
             if self._display is not None:
                 norm = self._display.normalizations[field]
                 colors = self._display.field_colors[field]
+
             else:
                 norm = field_normalization(values)
                 colors = matplotlib.colormaps[palette](norm(values))
@@ -312,7 +380,8 @@ class SceneView(ttk.Frame):
                 bar.set_ticks([float(values.min())])
 
             bar.ax.tick_params(colors=self.c["muted"], labelsize=8, length=2)
-            self.hud.set_text(f"{self.mesh.name} · {title}" + (f" [{unit}]" if unit else ""))
+            name = self.mesh.name if len(self.mesh.name) <= 28 else self.mesh.name[:25] + "…"
+            self.hud.set_text(f"{name} · {title}" + (f" [{unit}]" if unit else ""))
 
         self._poly.paint(colors)
 
@@ -321,7 +390,11 @@ class SceneView(ttk.Frame):
         half = np.linalg.norm(self.mesh.vertices - centre, axis=1).max()
 
         if bounds is self._flow_bounds and self.has_flow:
-            half = max(half, np.linalg.norm(self.result.streamlines - centre, axis=2).max())
+            if self.head is not None:
+                half = max(half, np.linalg.norm(self.result.streamlines - centre, axis=2).max())
+            if self.wake_artist is not None:
+                tracks = self.wake_artist.flow.lines
+                half = max(half, np.linalg.norm(tracks - centre, axis=2).max())
 
         if reset:
             self._zoom = FIT_ZOOM
@@ -339,7 +412,7 @@ class SceneView(ttk.Frame):
             art.remove()
 
         self._animated = []
-        self.smoke_artist = self.tail = self.head = None
+        self.smoke_artist = self.tail = self.head = self.wake_artist = None
         self._poly = None
         self._bg = None
 
@@ -372,7 +445,8 @@ class SceneView(ttk.Frame):
         self._started_at = None
 
     def _apply_frame(self):
-        self.head.phase = self._elapsed / self._duration
+        for artist in self._animated:
+            artist.phase = self._elapsed / self._duration
 
     def _draw_animated(self):
         for art in self._animated:
@@ -399,7 +473,7 @@ class SceneView(ttk.Frame):
 
         now = perf_counter()
 
-        last = self.result.streamlines.shape[1] - 1
+        last = self._last_frame
         elapsed = max(0.0, now - self._started_at)
         self._elapsed = elapsed % self._duration if self.loop else min(elapsed, self._duration)
         self._frame = animation_frame(self._elapsed, last, self._duration)

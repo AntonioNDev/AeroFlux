@@ -34,7 +34,6 @@ def measure(mesh, batched):
     canvas.draw()
 
     elapsed = []
-
     for angle in range(-58, -37, 4):
         axes.view_init(elev=24, azim=angle)
         start = perf_counter()

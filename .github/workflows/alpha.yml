@@ -1,0 +1,39 @@
+name: AeroFlux Alpha checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  release:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash -el {0}
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          activate-environment: AeroFlux
+          environment-file: requirements.yaml
+          auto-activate-base: false
+          miniforge-version: latest
+      - run: python -m pytest -q
+      - run: python -m tools.verify_release
+      - run: python -m tools.reference_cases
+      - run: python -m tools.drs_regression --potential
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a python -m tools.desktop_smoke
+      - if: runner.os == 'macOS'
+        run: python -m tools.desktop_smoke
+      - if: runner.os == 'Linux'
+        run: python -m tools.drs_regression

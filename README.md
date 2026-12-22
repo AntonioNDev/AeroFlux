@@ -1,89 +1,196 @@
-# AeroFlux — Public Alpha
+# AeroFlux
 
-AeroFlux is an experimental desktop wind tunnel for low-speed flow. Import an STL, OBJ, PLY or OFF model, inspect pressure and streamlines, and compare loads at different rear-wing openings.
+AeroFlux is a desktop wind tunnel for low-speed airflow around 3D models. Load a triangular mesh, set the airspeed and angle of attack, then inspect where the air accelerates, how pressure varies across the surface and how those pressures add up to lift and drag.
 
-The solver computes pressure and flow together. Choose steady potential flow for a quick look or enable a short viscous simulation with a Smagorinsky turbulence model. Results are sensitive to the grid and have no wind-tunnel validation. Use them for exploration and numerical experiments.
+**1.0.0-alpha.2** · Python 3.13 · [Install](#installation) · [Run the demo](#run-the-drs-comparison) · [Results](#results) · [Architecture](#architecture) · [Tests](#tests) · [Beta](#beta-roadmap) · [MIT](LICENSE)
 
-## Run
+![AeroFlux compares a closed rear wing with a 12° flap opening at 30 m/s. The surface shows pressure coefficient and the moving traces show the flow around both elements.](readme-assets/drs-comparison.gif)
 
-AeroFlux uses Python 3.13, Tkinter, NumPy, SciPy, Matplotlib and trimesh. From the project root, run
+*At 30 m/s, opening the rear flap by 12° reduced computed drag by **28.5%** and downforce by **30.1%**. The two runs share a grid and a pressure coefficient colour scale.*
 
-```sh
+> [!IMPORTANT]
+> The narrowest detected part of the closed slot spans only two cells on this grid. Use the alpha to explore trends and test numerical assumptions. The loads have no matched wind-tunnel validation, and the short wake simulation cannot establish stall or sustained turbulence.
+
+## Installation
+
+Use a desktop with Git and Conda. The [environment file](requirements.yaml) installs Python 3.13, Tk, the numerical libraries, mesh tools and pytest. Matplotlib draws the 3D view. MATLAB is optional.
+
+```bash
+git clone https://github.com/AntonioNDev/AeroFlux.git
+cd AeroFlux
 conda env create -f requirements.yaml
 conda activate AeroFlux
 python main.py
 ```
 
-To update an existing environment, run `conda env update -f requirements.yaml --prune`. The environment includes `fast-simplification` for mesh reduction.
+If the environment already exists, run `conda env update -f requirements.yaml` in the repository root, then activate it and start the app.
 
-## Try a rear-wing comparison
+## Run the DRS comparison
 
-1. Open **File → Example meshes → Formula · Adjustable DRS**. The other examples are a tapered wing, a circular cylinder and a square prism. **Demo** loads the wing.
-2. Choose **DRS test** and set the model length to **1.96 m**. This sets the span. Check for **70 m/s**, sea level, zero angle of attack and zero sideslip.
-3. In **Mesh & flow quality**, choose **Full resolution**, set **DRS opening** to **12°** and check **Compare with closed DRS**.
-4. Start the test. On systems with at least four logical CPUs, the app can solve the two positions concurrently using its existing workers. The viewport shows the selected position. The Advisor reports changes in drag and downforce relative to closed.
-5. Select **Side** and **Cp** to inspect the slot. **Fit model** and **Fit flow** reset zoom. Rotate the view to distinguish paths that overlap in projection.
-6. Repeat with **Viscous flow · Smagorinsky** enabled. This costs considerably more CPU time. Inspect the wake measurements in the Advisor and the time history in the saved MAT files.
+The bundled rear wing has two elements. Its drag reduction system (DRS) rotates the rear flap about a hinge near 75% of the flap chord. AeroFlux solves each position separately. The closed position still leaves a narrow slot.
 
-Only the bundled DRS model has a defined hinge. The flap rotates about an assumed axis near 75% of its chord. The 0° reference retains a small slot. The 12° setting is the original open geometry. These are separate fixed poses with a common computational domain, scale and reference area. Flap motion during actuation is outside the model.
+1. Open **File → Example meshes → Formula · Adjustable DRS** and select the **DRS test** preset.
+2. Change **Airspeed** from the preset’s 40 m/s to **30 m/s**. Check that the length is **1.96 m**, altitude is **0 m**, and angle of attack and sideslip are both **0°**.
+3. Expand **Mesh & flow quality**. Select **Full resolution** for the surface, **Balanced** for the flow grid and **7** seeds per side. Leave **Lock last grid** off.
+4. Enable **Viscous flow · Smagorinsky**, set **DRS opening** to **12°** and select **Compare with closed DRS**. Click **Start test** or press **F5**.
+5. Select **Side** and **Cp** to inspect the slot. Rotate the view to separate overlapping paths. Read **Advisor** for warnings about both positions.
 
-## Reading a result
+**Blue lines** trace the final velocity field. **Amber particles** follow the changing wake during the viscous solve. The viewer fits both histories into a playback loop. Use the saved timestamps to measure travel time. **Trail length** changes the animation only.
 
-- **Operating range.** Both modes require positive airspeed and freestream Mach ≤ 0.30. The status bar shows the whole-number speed limit for the current ISA altitude. Start is blocked above it. Local acceleration around a wing can still make compressibility important.
-- **Potential flow.** A wind-aligned 128 × 72 × 96 staggered grid represents the solid. The solver enforces zero normal flux at its walls. For suitable tapered trailing edges it solves one span-averaged Kutta condition per element with an assumed elliptic span distribution and straight wake sheets. Other shapes start with zero circulation. Near-surface tangential velocity gives `Cp = 1 − (Ut/U∞)²`. This mode omits separation and skin friction. Grid error can dominate drag.
-- **Viscous flow.** A 96 × 32 × 72 staggered grid starts from the potential solution. A transient incompressible Navier–Stokes step transports momentum with blended upwind fluxes, Sutherland viscosity and a [Smagorinsky eddy viscosity](https://nvlpubs.nist.gov/nistpubs/TechnicalNotes/NIST.TN.1944.pdf#page=15) with Cs = 0.15. The solver adjusts the time step, reflects tangential velocity at solid walls and projects face fluxes to reduce divergence. Pressure is relative to the mean inlet pressure. Modeled wall shear comes from the near-wall tangential velocity gradient.
-- **Forces.** Pressure uses `p = p∞ + ½ρU∞² Cp`. The solver integrates pressure over the triangles and includes estimated shear in viscous mode. Downforce equals negative lift. Comparison deltas are selected minus closed. Reference area is the sum of the upward projected areas for detected wings, fixed at the open pose for DRS. Other shapes use the upstream projection, falling back to surface area for a vanishing projection. Check `reference_area_m2` before comparing coefficients. Reynolds number uses the model's longest dimension.
-- **Motion.** Every streamline follows the same velocity field. The animation loops highlights using local travel times from the final snapshot. It does not replay the time evolution of the wake. Blocked or stalled seeds are retried nearby and omitted if they still fail. Through paths miss closed recirculation regions. **Smoke trails** and **Trail length** only affect playback. The legacy `turbulence` setting stores trail length.
-- **Temperature.** Wall temperature remains an incidence-based estimate with an adjustable heat weight. The app has no heat transport solver. Supplying Cp and reference area directly from Python selects a separate force-integration check with ambient temperature and no computed flow.
-- **Geometry.** The app starts at full resolution through 24,000 faces and Balanced above that. A face budget changes the prepared mesh. The flow grid stays fixed within each mode. The display can reduce very large prepared meshes, and numeric exports keep the prepared geometry. Rotating the view preserves geometry and playback.
+### Import your own geometry
 
-### Repeating a test
+Choose **File → Import model** and open an STL, OBJ, PLY or OFF file. Set **Length** to the longest side of the original bounding box in metres. At zero incidence and sideslip, air travels along **+X**, the span runs along **Y** and **+Z** points up. Check for open edges and inconsistent normals before solving.
 
-The solver keeps the two most recent flow fields in memory. Changing seed density, trail length or heat weight reuses a matching field. The app recalculates paths, travel times and loads. Potential flow also reuses its normalized field across airspeeds and altitudes. Viscous runs recompute when either changes. Changing the prepared geometry, orientation or flow mode requires a matching field or a fresh solve.
+The tapered wing, cylinder and square prism under **Example meshes** use the same flow pipeline. Only the bundled DRS wing defines a hinge. Inlet speed must be positive and inlet Mach must stay at or below **0.30**. The status bar shows the speed limit at the selected altitude.
 
-The Advisor and the exported `flow_cache_hit` flag identify reuse for each position. The comparison time measures both positions together. To benchmark a fresh solve, restart the application before testing. The timer excludes rendering and file output.
+## Results
 
-## Saved data
+The [six-case regression](tools/drs_regression.py) uses all 12,704 rear-wing triangles, sea-level air, zero sideslip and a reference area of 2.0188 m². The viscous runs below share **96 × 32 × 108** cells. Downforce is negative lift, so a reported lift of −1,145.5 N appears here as 1,145.5 N of downforce.
 
-Each run creates a folder under `output/` containing `run.mat` and `summary.json`. A paired test adds `closed.mat` and `closed.json`. The selected summary includes the baseline and signed deltas. You can also save per-face CSV data and PNG screenshots. Rerun after changing inputs.
+| Case | Airspeed | Angle of attack | Flap | Drag (N) | Downforce (N) |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| A · Closed | 30 m/s | 0° | 0° | 235.1 | 1,145.5 |
+| C · Half open | 30 m/s | 0° | 6° | 195.7 | 970.2 |
+| B · Open | 30 m/s | 0° | 12° | 168.2 | 800.6 |
+| D · Higher speed | 45 m/s | 0° | 0° | 529.0 | 2,577.4 |
+| F · Negative incidence | 30 m/s | −5° | 0° | 431.3 | 1,545.6 |
+| G · Positive incidence | 30 m/s | +5° | 0° | 122.8 | 787.0 |
 
-MAT files include `streamline_times_s` and, for viscous runs, `shear_pa` and a wake plane at about 85% of the domain length. Use `wake.positions_m` for the model coordinates and `wake.axial_mps` for axial velocity indexed by time and two plane coordinates. Samples use the nonuniform times in `wake.time_s`. The reported peak RMS fluctuation is the largest time-weighted standard deviation on this plane over the second half of the run. It includes startup effects and should not be interpreted as a converged turbulence intensity.
+Opening the flap halfway already removes **39.4 N of drag** and **175.3 N of downforce** relative to A. Raising airspeed from 30 to 45 m/s with the flap closed multiplies both loads by about 2.25, consistent with the change in dynamic pressure.
 
-## Numerical checks
+### Why the slot matters
 
-```sh
+**Target faces** sets the triangle budget for the wing. **Flow grid** controls the cells that represent the air. Adding triangles alone cannot put more fluid cells between the two elements.
+
+![The same section of the closed wing on three solver grids. One, two and five fluid cells fit at the highlighted location on Fixed, Balanced and Precision respectively.](readme-assets/slot-grid.png)
+
+*The cyan outline follows the original surface at a section 0.81 m from midspan. Each panel shows the same physical region. The highlighted column passes through the slot.*
+
+Balanced removes the 28 one-cell crossings detected on the Fixed grid, but the narrowest supported gap still falls short of its four-cell target. Switching to Precision changes closed-wing drag from **235.1 N to 219.3 N**, another **6.7%**. The drag estimate remains sensitive to grid resolution.
+
+For an angle sweep, run the most restrictive case first and enable **Lock last grid**. This holds the cell counts constant. Check the exported spacing too, since rotating the inflow can change the dimensions of the wind-aligned domain.
+
+## Architecture
+
+![Tk sends work through a job queue to two workers. The workers prepare the mesh, solve the flow, build display arrays and save files. Tk receives events and renders results.](readme-assets/runtime.png)
+
+[The desktop app](ui/app.py) submits jobs to a [two-thread pool](ui/worker.py). The [simulation pipeline](formulas/pipeline.py) prepares both DRS positions against a common domain and reference area. On systems with at least four available logical CPUs, the two positions can run concurrently.
+
+The [grid planner](formulas/refinement.py) checks candidate grids for narrow passages and merged components before solving. It increases cell counts along affected axes across the whole domain, within the selected memory budget. Only the chosen grid goes through the flow solver.
+
+![Both modes use a wind-aligned grid. Potential flow estimates pressure from tangential speed. Viscous flow evolves momentum and pressure, records wake tracks and estimates shear. Both feed the surface and streamline calculations.](readme-assets/flow-models.png)
+
+The [field cache](formulas/streamlines.py) lets a repeat run change seed density or heat load without another flow solve. Potential mode can also reuse a normalized field at a different valid speed or altitude. Viscous mode recomputes the field when either changes. The [viewport](rendering/scene.py) can switch surface colours and replay paths without rerunning the test.
+
+## From airflow to forces
+
+[Atmospheric conditions](formulas/atmosphere.py) determine density $\rho$, ambient pressure $p_\infty$ and sound speed. The inlet speed $U_\infty$ sets dynamic pressure $q_\infty$. For triangle $i$, the pressure coefficient gives absolute pressure in pascals.
+
+$$
+q_\infty = \frac{1}{2}\rho U_\infty^2, \qquad
+p_i = p_\infty + q_\infty C_{p,i}
+$$
+
+At sea level and 30 m/s, $q_\infty$ is about 551 Pa. A blue patch with $C_p=-0.5$ on the demo wing therefore sits about 276 Pa below ambient pressure.
+
+**[Potential flow](formulas/potential.py)** uses the tangential speed $U_{t,i}$ sampled just outside each face. A sharp trailing edge that passes the geometry checks can carry circulation. The model omits skin friction and separated wakes, so its drag estimate needs particular care.
+
+$$
+C_{p,i} = 1 - \left(\frac{U_{t,i}}{U_\infty}\right)^2
+$$
+
+**[Viscous flow](formulas/viscous.py)** advances momentum on a staggered grid and corrects pressure to enforce incompressibility. It samples pressure from the corrected field and estimates wall shear. The Smagorinsky model adds eddy viscosity $\nu_t$ according to the local strain rate magnitude $|S|$ and cell dimensions.
+
+$$
+\nu_t = (C_s\Delta)^2 |S|, \qquad
+\Delta = (\Delta x\,\Delta y\,\Delta z)^{1/3}, \qquad C_s = 0.15
+$$
+
+**[Force integration](formulas/forces.py)** sums the pressure and shear contributions over the prepared mesh. Each triangle has area $A_i$ and outward unit normal $\mathbf n_i$. The shear stress vector $\boldsymbol{\tau}_i$ is zero in potential mode.
+
+$$
+\mathbf F = \sum_i A_i \left[-(p_i-p_\infty)\mathbf n_i + \boldsymbol{\tau}_i\right]
+$$
+
+Projecting the total force along the airflow gives drag $D$. Projecting it onto the perpendicular lift axis gives lift $L$.
+
+$$
+C_D = \frac{D}{q_\infty A_{\mathrm{ref}}}, \qquad
+C_L = \frac{L}{q_\infty A_{\mathrm{ref}}}
+$$
+
+AeroFlux uses the largest one-sided projected area along a model axis, computed on the original scaled surface. Overlapping projections count separately. Check `reference_area_m2` before comparing coefficients with a source that uses frontal or wing planform area.
+
+<details>
+<summary><strong>How to read the Speed and Estimated wall temperature views</strong></summary>
+
+**Speed** shows airspeed in m/s at fluid samples just outside the surface. The potential-flow pressure formula above uses only the tangential component.
+
+![A desktop recording of the open rear wing with estimated wall temperature on the surface and streamlines moving around the flap.](readme-assets/wall-temperature.gif)
+
+*Open-flap viewport from the original Test B recording. The warmer leading edges face the incoming air.*
+
+The [temperature estimate](formulas/prescribed_solver.py) uses ambient temperature, inlet Mach number and the face orientation. With heat-load multiplier $w$ and unit wind direction $\hat{\mathbf u}$, the displayed temperature in kelvin is
+
+$$
+T_{w,i} = T_\infty \left[1 + 0.17\,w M_\infty^2
+\left(0.25 + 0.75\max(0,-\mathbf n_i\cdot\hat{\mathbf u})\right)\right].
+$$
+
+This estimate does not solve heat transport through the air or the material. Changing **Heat load** leaves the aerodynamic forces unchanged.
+
+</details>
+
+## Saved runs
+
+Each completed desktop test creates a timestamped directory under `output/`. Open it with **File → Open output folder**.
+
+| File | Contents |
+| --- | --- |
+| `summary.json` | Inputs, forces, coefficients, grid dimensions, spacing and quality flags |
+| `run.mat` | Prepared mesh, face fields, streamlines, travel times and available wake histories |
+| `closed.json` and `closed.mat` | Closed-flap baseline for a paired comparison |
+
+Choose **File → Compare saved runs**. Select `closed.json` first and `summary.json` second to calculate open minus closed. **Save data** also exports per-face CSV and PNG views. The [field guide](docs/verification.md#saved-fields) lists units, array layouts and timestamps.
+
+## Tests
+
+Run these commands from the repository root with the environment active.
+
+```bash
 python -m pytest -q
-python -m tools.benchmark_render
+python -m tools.verify_release
+python -m tools.reference_cases
 ```
 
-The tests check mass balance, wall flux, pressure, streamline clearance, DRS geometry, exports and playback. The optional benchmark times camera redraws with Matplotlib Agg.
+The release check runs the four bundled models. The reference cases check lift symmetry, pressure integration and scaling. For example, the symmetric NACA 0012 case gives lift coefficients of approximately **−0.640, 0 and +0.640** at −5°, 0° and +5°.
 
-| Reference case | Coarse | Intermediate | Fine |
-| --- | ---: | ---: | ---: |
-| [Potential flow around a sphere](https://stern.lab.uiowa.edu/sites/stern.lab.uiowa.edu/files/2024-12/Chapter%203%20%289.1%29_final_final_def.pdf#page=36), area-weighted Cp RMSE | 0.358 | 0.227 | 0.178 |
-| [Decaying Taylor–Green vortex](https://people.sc.fsu.edu/~jburkardt/m_src/navier_stokes_2d_exact/navier_stokes_2d_exact.html), relative L2 velocity error in x | 0.913% | 0.472% | 0.239% |
+To reproduce the results table and compare the two flow modes, run
 
-The sphere case uses a 1,350-vertex hull and grids of 64 × 36 × 48, 128 × 72 × 96 and 192 × 108 × 144. The vortex uses 12², 24² and 48² cells extruded over four layers, dimensionless viscosity 0.1 and time 0.3 with the subgrid model off. The automated checks cover the first two levels. These cases test the numerical methods in isolation.
+```bash
+python -m tools.drs_regression > drs-viscous.csv
+python -m tools.drs_regression --potential > drs-potential.csv
+```
 
-**DRS grid sensitivity.** In the 70 m/s example, the closed potential-flow drag coefficient was 0.186, 0.145 and 0.171 on grids of 96 × 54 × 72, 128 × 72 × 96 and 160 × 90 × 120. Opening the flap reduced computed drag and downforce on all three grids. The magnitudes have not converged. Do not use these coefficients to claim a real car's performance.
+The scripts check the flap and incidence trends, speed scaling, shared grid dimensions and saved MAT data. The viscous run can take several minutes. The CSV stores signed `lift_n`. Negate that column to reproduce the downforce values above.
 
-## Known limitations
-
-- The viscous calculation covers a short startup interval. Coarse, stepped walls cannot resolve realistic boundary layers, and numerical diffusion affects the wake. Loads are instantaneous. No turbulence or wing measurements have been used to calibrate the model.
-- Small gaps can close on the grid. Open surfaces can leak. Section detection can fail for unusual shapes or orientations. Inspect geometry warnings, unresolved faces and the number of detected lifting elements.
-- Import, diagnosis and simplification can be slow on large models. The viewport falls back to the full prepared mesh if display reduction fails. Depth masking is approximate.
-- A native macOS fullscreen exit crash was reported. The app now cancels pending callbacks during shutdown. Native fullscreen exit and MATLAB Engine integration still need platform testing. Leave fullscreen before closing as a precaution.
-
-## Project layout
-
-| Folder | Contents |
+| Additional command | What it checks |
 | --- | --- |
-| `formulas/` | Geometry, atmosphere, flow, loads and simulation pipeline |
-| `rendering/` | Matplotlib viewport, exports and MATLAB interface |
-| `ui/` | Tkinter controls, theme and worker pool |
-| `assets/meshes/` | Four STL examples |
-| `tests/` | Regression and numerical checks |
-| `tools/` | Optional CPU rendering benchmark |
-| `output/` | Generated run files ignored by Git |
+| `python -m tools.desktop_smoke` | Loading, cancellation, paired runs, export and shutdown. Requires a display. |
+| `python -m tools.benchmark_render` | Camera redraw time for the mesh renderer |
+| `python -m tools.benchmark_session` | First and cached paired runs, including automatic saves |
 
-Use Cmd/Ctrl+O to import, Cmd/Ctrl+S to export, Cmd/Ctrl+R to restart, F5 to start a test and Space to toggle playback outside text fields.
+See the [Alpha 2 verification report](docs/alpha2.md), [solver methodology](docs/verification.md), [GitHub Actions workflow](.github/workflows/alpha.yml) and [change log](CHANGELOG.md).
+
+## Beta roadmap
+
+The first two proposed beta priorities address the limits visible in the rear-wing experiment.
+
+- **Resolve narrow slots locally.** Refine cells near the flap and trailing edges, then repeat the grid study to measure how much the loads still change.
+- **Extend wake sampling.** Separate startup from the averaging interval and report how mean loads and wake fluctuations change as the run gets longer.
+- **Compare against measurements.** Match geometry, Reynolds number, incidence and reference area to published experiments. Report pressure and force errors for each case.
+- **Define hinges on imported models.** Let users select a moving component, set its pivot and sweep the angle while keeping a common baseline.
+
+## License
+
+AeroFlux is distributed under the [MIT License](LICENSE). Copyright © 2026 Antonio Nikoloski.

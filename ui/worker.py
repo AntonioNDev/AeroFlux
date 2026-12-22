@@ -16,7 +16,6 @@ class Event(NamedTuple):
     ticket: int
     payload: object
 
-
 class JobContext:
     def __init__(self, events, kind, ticket, cancel, jobs):
         self._jobs = jobs
@@ -31,6 +30,7 @@ class JobContext:
                 return
             try:
                 future.set_result(second())
+
             except BaseException as exc:
                 future.set_exception(exc)
                 self._cancel.set()
@@ -38,8 +38,10 @@ class JobContext:
         self._jobs.put(companion)
         try:
             result = first()
+
         except Exception as exc:
             self._cancel.set()
+            
             if not future.cancel():
                 wait([future])
                 if isinstance(exc, JobCancelled):
@@ -79,14 +81,14 @@ class JobPool:
             self.cancel(kind)
         ticket = next(self._tickets)
         cancel = threading.Event()
-        self._cancels.setdefault(kind, []).append(cancel)
+        self._cancels.setdefault(kind, {})[ticket] = cancel
         self._jobs.put((kind, ticket, cancel, fn, args))
         return ticket
 
     def cancel(self, kind) -> None:
-        for flag in self._cancels.get(kind, []):
+        for flag in self._cancels.get(kind, {}).values():
             flag.set()
-        self._cancels[kind] = []
+        self._cancels.pop(kind, None)
 
     def cancel_all(self) -> None:
         for kind in list(self._cancels):
@@ -99,10 +101,14 @@ class JobPool:
                 ev = self._events.get_nowait()
             except queue.Empty:
                 break
+        
             if ev.type == "progress":
                 latest[(ev.kind, ev.ticket)] = ev
+
             else:
+                self._cancels.get(ev.kind, {}).pop(ev.ticket, None)
                 events.append(ev)
+
         return list(latest.values()) + events
 
     def shutdown(self) -> None:
@@ -125,18 +131,30 @@ class JobPool:
             job = self._jobs.get()
             if job is None:
                 return
+            
             if callable(job):
                 job()
-                del job
-                continue
-            kind, ticket, cancel, fn, args = job
+
+            else:
+                self._execute(*job)
+
+            del job
+
+    def _execute(self, kind, ticket, cancel, fn, args):
+        try:
             if cancel.is_set():
-                self._events.put(Event("cancelled", kind, ticket, None))
-                continue
-            try:
-                value = fn(JobContext(self._events, kind, ticket, cancel, self._jobs), *args)
-                self._events.put(Event("done", kind, ticket, value))
-            except JobCancelled:
-                self._events.put(Event("cancelled", kind, ticket, None))
-            except Exception as exc:
-                self._events.put(Event("error", kind, ticket, (exc, traceback.format_exc())))
+                raise JobCancelled
+            
+            context = JobContext(self._events, kind, ticket, cancel, self._jobs)
+            value = fn(context, *args)
+            if cancel.is_set():
+                raise JobCancelled
+            
+            event = Event("done", kind, ticket, value)
+        except JobCancelled:
+            event = Event("cancelled", kind, ticket, None)
+
+        except Exception as exc:
+            event = Event("error", kind, ticket, (exc, traceback.format_exc()))
+
+        self._events.put(event)

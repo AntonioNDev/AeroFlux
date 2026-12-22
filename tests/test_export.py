@@ -1,5 +1,6 @@
 import csv
 import json
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -42,6 +43,22 @@ def test_export_preserves_data_and_provenance(preview, tmp_path):
     np.testing.assert_array_equal(mat["faces"], preview.model.faces + 1)
     np.testing.assert_array_equal(mat["vertices"], preview.model.vertices)
 
+
+def test_json_preserves_numpy_scalars(preview, tmp_path):
+    summary = dict(preview.summary, boundary_edges=np.int64(0), peak_mach=np.float32(0.25), crossings_checked=np.bool_(True))
+    settings = replace(preview.settings, mesh_detail=np.int64(1200))
+    result = replace(preview, summary=summary, settings=settings)
+    path = tmp_path / "scalars.json"
+    export_file(result, path)
+    data = json.loads(path.read_text(encoding="utf-8"))
+
+    assert type(data["summary"]["boundary_edges"]) is int
+    assert data["summary"]["boundary_edges"] == 0
+    assert data["summary"]["peak_mach"] == 0.25
+    assert data["summary"]["crossings_checked"] is True
+    assert data["settings"]["mesh_detail"] == data["mesh_counts"]["target_faces"] == 1200
+
+
 def test_unsupported_export_format(preview, tmp_path):
     with pytest.raises(ValueError, match="Cannot export"):
         export_file(preview, tmp_path / "run.invalid")
@@ -52,7 +69,6 @@ def test_mesh_counts_follow_prepared_geometry(tmp_path, monkeypatch, target):
     model = MeshModel(sphere.vertices, sphere.faces)
 
     if target == 201:
-        # Verify metadata independently of the external decimator.
         monkeypatch.setattr(
             trimesh.Trimesh,
             "simplify_quadric_decimation",

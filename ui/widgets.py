@@ -52,6 +52,7 @@ class SliderRow(tk.Frame):
 
     def configure_spec(self, spec: Spec) -> None:
         self._silent = True
+
         try:
             self.spec = spec
             self.scale.configure(from_=spec.low, to=spec.high)
@@ -73,7 +74,9 @@ class SliderRow(tk.Frame):
     def _from_scale(self, raw):
         if self._silent:
             return
+        
         value = self._snap(float(raw))
+
         if value != self._value:
             self._value = value
             self.text.set(self.spec.fmt.format(value))
@@ -117,15 +120,14 @@ class Segmented(tk.Frame):
     def __init__(self, parent, options, variable, command=None, bg=None):
         super().__init__(parent, bg=bg or C["bg"])
         self.buttons = {}
+
         for value, text in options:
-            btn = ttk.Radiobutton(self, text=text, value=value, variable=variable,
-                                  command=command, style="Seg.Toolbutton")
+            btn = ttk.Radiobutton(self, text=text, value=value, variable=variable, command=command, style="Seg.Toolbutton")
             btn.pack(side="left")
             self.buttons[value] = btn
 
     def enable(self, value, flag: bool) -> None:
         self.buttons[value].state(["!disabled"] if flag else ["disabled"])
-
 
 class Collapsible(tk.Frame):
     def __init__(self, parent, title: str, opened: bool = False):
@@ -143,6 +145,7 @@ class Collapsible(tk.Frame):
 
     def _sync(self):
         self.toggle_btn.configure(text=("−  " if self.opened else "+  ") + self.title)
+
         if self.opened:
             self.body.pack(fill="x", pady=(4, 0))
         else:

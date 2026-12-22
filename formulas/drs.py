@@ -1,10 +1,10 @@
 """Hinge geometry for the bundled two-element rear wing."""
 
 from pathlib import Path
-from itertools import product
 
 import numpy as np
 
+from .diagnostics import quality_flags
 from .mesh import MeshModel
 
 DRS_FILE = Path(__file__).resolve().parents[1] / "assets/meshes/STL/formula_drs.stl"
@@ -19,6 +19,7 @@ def identify_flap(model):
     flap = max(groups, key=lambda group: model.face_centroids[group, 0].mean())
     indices = np.unique(model.faces[flap])
     model.flap_indices = indices
+
     return model
 
 
@@ -38,28 +39,13 @@ def set_opening(model, angle):
     theta = np.deg2rad(OPEN_ANGLE - angle)
     c, s = np.cos(theta), np.sin(theta)
     vertices[np.ix_(flap, [0, 2])] = (points - pivot) @ np.array([[c, s], [-s, c]]) + pivot
+
     return MeshModel(vertices, model.faces, model.name, model._watertight)
-
-
-def prepare_geometry(model, length, budget, angle):
-    placed = set_opening(model, angle)
-    if model.flap_indices is None:
-        return placed.scaled_to(length).simplified(budget)
-
-    # Common origin, domain and reference area at every opening
-    scale = length / model.length
-    vertices = (placed.vertices - model.bounds.mean(axis=0)) * scale
-    prepared = MeshModel(vertices, placed.faces, model.name, model._watertight).simplified(budget)
-    projected = model.face_areas @ np.maximum(model.face_normals[:, 2], 0)
-    prepared.drs_area = float(projected * scale**2)
-    bounds = (model.bounds - model.bounds.mean(axis=0)) * scale
-    bounds[:, [0, 2]] += np.array([[-0.01], [0.03]]) * scale
-    prepared.drs_envelope = np.array(list(product(*bounds.T)))
-    return prepared
 
 
 def compare_loads(result, closed):
     values, baseline = result.summary, closed.summary
+    
     for key in ("drag_n", "lift_n", "cd", "cl"):
         values[f"closed_{key}"] = baseline[key]
         values[f"delta_{key}"] = values[key] - baseline[key]
@@ -67,4 +53,15 @@ def compare_loads(result, closed):
     angle = result.settings.drs_opening
     drag = values["delta_drag_n"]
     downforce = -values["delta_lift_n"]
+    flags = quality_flags(baseline)
+
+    if flags != "none_detected":
+        warnings = flags.replace("narrow_gaps", "one-cell passages").replace("_", " ")
+        result.advice.insert(0, f"Closed DRS warnings · {warnings}. Treat load differences as provisional.")
+
+    if "initial_one_cell" in baseline:
+        width = baseline["gap_cells"]
+        detail = f" Slot estimate {width} cells, target {baseline['target_gap_cells']}." if width else ""
+        result.advice.insert(0, f"Closed pose · one-cell crossings {baseline['initial_one_cell']} → " f"{baseline['narrow_gaps']}." + detail)
+
     result.advice.insert(0, f"DRS {angle:g}° vs 0° · Δ drag {drag:+.2f} N · Δ downforce {downforce:+.2f} N")

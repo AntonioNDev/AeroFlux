@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+from functools import cached_property
 from pathlib import Path
 
 import numpy as np
 
 EXTENSIONS = (".stl", ".obj", ".ply", ".off")
 
-# Threshold used to identify triangles whose are is
-# smaller compared with the overall scale of the mesh.
-DEGENERATE_AREA_REL_TOL = 1e-12 
+# Area relative to the squared mesh diagonal.
+DEGENERATE_AREA_REL_TOL = 1e-12
+MAX_IMPORT_FACES = 1_000_000
+MAX_IMPORT_BYTES = 128 * 1024**2
 
 
 class MeshModel:
@@ -18,8 +20,8 @@ class MeshModel:
 
         self.name = name
         self.flap_indices = None
-        self.drs_area = None
-        self.drs_envelope = None
+        self.reference_vertices = None
+        self.reference_area = None
         self._watertight = watertight
 
         structural_errors = self.validate_structure()
@@ -49,21 +51,92 @@ class MeshModel:
 
     @classmethod
     def from_file(cls, path) -> MeshModel:
-        import trimesh
+        from .drs import DRS_FILE, identify_flap
 
         path = Path(path)
         if path.suffix.lower() not in EXTENSIONS:
             raise ValueError(f"Unsupported file type {path.suffix!r}. Use {', '.join(EXTENSIONS)}")
-        mesh = trimesh.load(path, force="mesh")
-        if len(mesh.faces) == 0:
-            raise ValueError(f"{path.name} has no triangles")
-        watertight = bool(mesh.is_watertight)
-        if watertight:
-            mesh.fix_normals()
-        from .drs import DRS_FILE, identify_flap
+        
+        if not path.is_file():
+            raise FileNotFoundError(f"Mesh file not found: {path.name}")
+        
+        if not path.stat().st_size:
+            raise ValueError(f"{path.name} is empty.")
+
+        size = path.stat().st_size
+        if size > MAX_IMPORT_BYTES:
+            raise ValueError("Mesh exceeds the 128 MiB import limit. Simplify it before loading.")
+        
+        count = 0
+        if path.suffix.lower() == ".stl" and size >= 84:
+            with path.open("rb") as stream:
+                count = int.from_bytes(stream.read(84)[80:], "little")
+
+            if 84 + 50 * count != size:
+                count = 0
+
+            if count > MAX_IMPORT_FACES:
+                raise ValueError("Reduce the STL to at most one million faces before import.")
+
+        try:
+            import trimesh
+        except ModuleNotFoundError as exc:
+            if not count or exc.name != "trimesh":
+                raise RuntimeError("Install the AeroFlux environment to load this mesh format.") from exc
+            
+            # Minimal installations can still run the bundled binary STL examples.
+            model = cls._binary_surface(path, count)
+            return identify_flap(model) if path.resolve() == DRS_FILE else model
+
+        try:
+            mesh = trimesh.load(path, force="mesh", process=False)
+            if not isinstance(mesh, trimesh.Trimesh) or not len(mesh.faces):
+                raise ValueError("No triangular surface found.")
+            
+            if len(mesh.faces) > MAX_IMPORT_FACES or len(mesh.vertices) > 3 * MAX_IMPORT_FACES:
+                raise ValueError("Reduce the model to at most one million faces before import.")
+            
+            if not np.isfinite(mesh.vertices).all():
+                raise ValueError("Non-finite vertex coordinates.")
+            
+            if mesh.faces.min() < 0 or mesh.faces.max() >= len(mesh.vertices):
+                raise ValueError("Invalid triangle indices.")
+            
+            mesh.remove_unreferenced_vertices()
+            mesh.merge_vertices(merge_tex=True, merge_norm=True)
+            watertight = bool(mesh.is_watertight)
+
+            if watertight:
+                mesh.fix_normals(multibody=True)
+
+        except (ValueError, IndexError, TypeError, KeyError, AttributeError, RuntimeError) as exc:
+            raise ValueError(f"Cannot read {path.name}. Check its format and geometry. {exc}") from exc
 
         model = cls(mesh.vertices, mesh.faces, path.stem, watertight)
         return identify_flap(model) if path.resolve() == DRS_FILE else model
+
+    @classmethod
+    def _binary_surface(cls, path, count):
+        records = np.fromfile(path, offset=84, count=count, dtype=[("n", "<f4", 3), ("p", "<f4", (3, 3)), ("attr", "<u2")])
+        if len(records) != count or count > 24000:
+            raise ValueError("Install trimesh for large files or check the binary STL length.")
+        
+        vertices, ids = np.unique(records["p"].reshape(-1, 3), axis=0, return_inverse=True)
+        model = cls(vertices, ids.reshape(-1, 3), path.stem)
+        report = model.diagnostics
+
+        if report.boundary_edges or report.non_manifold_edges or report.inconsistent_edges:
+            raise ValueError("Install trimesh to process an open or inconsistently oriented STL.")
+        
+        centre = model.bounds.mean(axis=0)
+        for group in model.connected_components():
+            centres = model.face_centroids[group] - centre
+
+            if np.sum(centres * model.face_normals[group] * model.face_areas[group, None]) <= 0:
+                raise ValueError("Install trimesh to repair inward-facing normals.")
+            
+        model._watertight = True
+        return model
 
     @classmethod
     def demo(cls) -> MeshModel:
@@ -82,12 +155,25 @@ class MeshModel:
     def length(self) -> float:
         return float(self.extent.max())
 
+    @cached_property
+    def diagnostics(self):
+        from .diagnostics import analyze_mesh
+        return analyze_mesh(self)
+
+    @property
+    def projected_area(self) -> float:
+        """Largest one-sided projection along a model axis."""
+        positive = self.face_areas @ np.maximum(self.face_normals, 0)
+        negative = self.face_areas @ np.maximum(-self.face_normals, 0)
+        return float(max(positive.max(), negative.max()))
+
     @property
     def is_watertight(self) -> bool:
         if self._watertight is None:
-            import trimesh
+            from .diagnostics import _topology_counts
+            _, boundaries, nonmanifold, _ = _topology_counts(self)
+            self._watertight = not (boundaries or nonmanifold)
 
-            self._watertight = bool(trimesh.Trimesh(self.vertices, self.faces, process=False).is_watertight)
         return self._watertight
 
     def scaled_to(self, length: float) -> MeshModel:
@@ -105,13 +191,14 @@ class MeshModel:
         if len(self.faces) <= max_faces:
             return self
 
-        import trimesh
+        try:
+            import trimesh
+        except ImportError as exc:
+            raise RuntimeError("Install trimesh and fast-simplification or use Full resolution.") from exc
 
         mesh = trimesh.Trimesh(self.vertices, self.faces, process=False)
         reduced = mesh.simplify_quadric_decimation(face_count=int(max_faces))
 
-        # Decimation can collapse a few triangles even when the source is sound.
-        # Remove those from the derived mesh; never alter the imported geometry.
         triangles = reduced.vertices[reduced.faces]
         edges_a = triangles[:, 1] - triangles[:, 0]
         edges_b = triangles[:, 2] - triangles[:, 0]
@@ -161,7 +248,7 @@ class MeshModel:
             if not np.issubdtype(self.vertices.dtype, np.number,):
                 errors.append("Vertex coordinates must contain numeric values.")
 
-            elif not np.all(np.isfinite(self.vertices)):
+            elif np.iscomplexobj(self.vertices) or not np.all(np.isfinite(self.vertices)):
                 errors.append("Mesh contains NaN or infinite vertex coordinates.")
 
         if self.faces.ndim != 2:
@@ -188,6 +275,7 @@ class MeshModel:
             errors.append(
                 "Face indices must be integers."
             )
+
         elif self.vertices.ndim == 2 and self.vertices.shape[0] > 0:
 
             if np.any(self.faces < 0):
@@ -219,10 +307,11 @@ class MeshModel:
 
         # Bounding-box diagonal:
         # L = ||max - min||
-        characteristic_length = np.linalg.norm(
-            bbox_max - bbox_min
-        )
+        characteristic_length = np.linalg.norm(bbox_max - bbox_min)
 
+        if not np.isfinite(characteristic_length) or not np.isfinite(self.face_areas).all():
+            return ["Mesh scale overflows the geometry calculation. Rescale the model."]
+        
         if characteristic_length <= 0:
             errors.append("Mesh has zero spatial extent.")
 
@@ -230,20 +319,15 @@ class MeshModel:
 
         # Area tolerance:
         # epsilon_A = epsilon_relative * L^2
-        area_tolerance = (
-            DEGENERATE_AREA_REL_TOL
-            * characteristic_length**2
-        )
+        area_tolerance = (DEGENERATE_AREA_REL_TOL * characteristic_length**2)
 
-        degenerate_faces = np.where(
-            self.face_areas <= area_tolerance
-        )[0]
+        degenerate_faces = np.where(self.face_areas <= area_tolerance)[0]
 
         if len(degenerate_faces) > 0:
             errors.append(
                 f"Mesh contains {len(degenerate_faces)} "
                 f"degenerate triangle(s). "
-                f"Face indices: {degenerate_faces.tolist()}"
+                f"First affected indices: {degenerate_faces[:10].tolist()}"
             )
 
         return errors
@@ -409,7 +493,7 @@ class MeshModel:
         shortest_edges = np.min(edges, axis=1)
         longest_edges = np.max(edges, axis=1)
 
-        aspect_ratios = np.divide( # We use np.inf to prevent zero-length edges, and devision with Zero
+        aspect_ratios = np.divide(
             longest_edges,
             shortest_edges,
             out=np.full_like(longest_edges, np.inf),

@@ -1,8 +1,6 @@
 from __future__ import annotations
 from math import isfinite
-
 from .atmosphere import HEAT_CAPACITY_RATIO, AtmosphereState
-
 
 def stagnation_temperature(ambient_temperature_k: float, mach: float, gamma: float = HEAT_CAPACITY_RATIO) -> float:
     """Calculates ideal-gas stagnation temp in kelvin."""
@@ -49,8 +47,10 @@ def convective_heat_flux(heat_transfer_coefficient: float, fluid_temperature_k: 
     """Calculate convective heat flux into a surface in W/m^2"""
     if (not isfinite(heat_transfer_coefficient) or heat_transfer_coefficient < 0):
         raise ValueError("Heat transfer coefficient must be finite and non-negative")
+    
     if (not isfinite(fluid_temperature_k) or fluid_temperature_k <= 0):
         raise ValueError("Fluid temperature must be finite and positive.")
+    
     if (not isfinite(surface_temperature_k) or surface_temperature_k <= 0):
         raise ValueError("Surface temperature must be finite and positive.")
 

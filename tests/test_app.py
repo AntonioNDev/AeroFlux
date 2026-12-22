@@ -23,6 +23,7 @@ from threading import Event as ThreadEvent
     ('model_length', 8),
     ('mesh_detail', 2000),
     ('line_count', 10),
+    ('grid_quality', 'Precision'), ('memory_mib', 512), ('grid_lock', '128x72x96'),
     ('drs_opening', 3.0), ('viscous', True), ('compare_drs', True),
 ])
 def test_freshness_all_settings(key, value):
