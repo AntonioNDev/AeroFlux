@@ -1,8 +1,13 @@
 # AeroFlux
 
+[![AeroFlux Alpha checks](https://github.com/AntonioNDev/AeroFlux/actions/workflows/alpha.yml/badge.svg?branch=master)](https://github.com/AntonioNDev/AeroFlux/actions/workflows/alpha.yml)
+![Python](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)
+![License](https://img.shields.io/badge/License-MIT-green)
+![Release](https://img.shields.io/badge/Release-Alpha%202-orange)
+
 AeroFlux is a desktop wind tunnel for low-speed airflow around 3D models. Load a triangular mesh, set the airspeed and angle of attack, then inspect where the air accelerates, how pressure varies across the surface and how those pressures add up to lift and drag.
 
-**1.0.0-alpha.2** · Python 3.13 · [Install](#installation) · [Run the demo](#run-the-drs-comparison) · [Results](#results) · [Architecture](#architecture) · [Tests](#tests) · [Beta](#beta-roadmap) · [MIT](LICENSE)
+**1.0.0-alpha.2** · Python 3.13 · [Install](#installation) · [Run the demo](#run-the-drs-comparison) · [Results](#results) · [Architecture](#architecture) · [CI](#continuous-integration) · [Tests](#tests) · [Beta](#beta-roadmap) · [MIT](LICENSE)
 
 ![AeroFlux compares a closed rear wing with a 12° flap opening at 30 m/s. The surface shows pressure coefficient and the moving traces show the flow around both elements.](readme-assets/drs-comparison.gif)
 
@@ -152,6 +157,54 @@ Each completed desktop test creates a timestamped directory under `output/`. Ope
 | `closed.json` and `closed.mat` | Closed-flap baseline for a paired comparison |
 
 Choose **File → Compare saved runs**. Select `closed.json` first and `summary.json` second to calculate open minus closed. **Save data** also exports per-face CSV and PNG views. The [field guide](docs/verification.md#saved-fields) lists units, array layouts and timestamps.
+
+## Continuous Integration
+
+AeroFlux uses GitHub Actions to verify changes across Linux and macOS.
+The workflow runs on every push, pull request and manual invocation.
+
+Each runner creates an isolated Python 3.13 environment using Conda
+and installs the dependencies defined in `requirements.yaml`.
+
+![AeroFlux continuous integration workflow](readme-assets/alpha-workflow.png)
+
+### Verification pipeline
+
+| Check | Ubuntu | macOS |
+|---|:---:|:---:|
+| Python environment setup | ✓ | ✓ |
+| Automated pytest suite | ✓ | ✓ |
+| Bundled mesh verification | ✓ | ✓ |
+| Numerical reference cases | ✓ | ✓ |
+| Potential-flow DRS regression | ✓ | ✓ |
+| Desktop application smoke test | ✓ | ✓ |
+| Viscous-flow DRS regression | ✓ | — |
+
+The workflow evaluates numerical consistency, geometry processing,
+aerodynamic force integration, application behaviour and data export.
+
+The DRS regression suite checks six predefined operating conditions.
+It verifies flap-opening trends, speed scaling, incidence response,
+shared grid dimensions and the integrity of exported MATLAB data.
+
+Desktop tests exercise model loading, simulation cancellation,
+paired comparisons, visualization, export and application shutdown.
+
+### Execution environment
+
+- Python 3.13 with Conda
+- Ubuntu and macOS runners
+- Read-only repository permissions
+- Independent platform execution with fail-fast disabled
+- Single-threaded BLAS and OpenMP execution
+- 35-minute timeout per job
+
+Passing these checks establishes numerical and software consistency
+under the tested conditions. Experimental aerodynamic validation
+remains part of the Beta roadmap.
+
+[View workflow configuration](.github/workflows/alpha.yml) ·
+[View execution history](https://github.com/AntonioNDev/AeroFlux/actions/workflows/alpha.yml)
 
 ## Tests
 
