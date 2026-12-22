@@ -35,7 +35,7 @@ class MatlabView:
     def _ensure(self):
         with self._lock:
             if self._engine is None:
-                import matlab.engine
+                import matlab.engine # MATLAB engine, not the matplotlib
                 self._engine = matlab.engine.start_matlab()
                 self._engine.addpath(str(SCRIPT_DIR), nargout=0)
             return self._engine

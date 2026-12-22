@@ -1,10 +1,11 @@
 import math
 
 from dataclasses import dataclass, field
-from numbers import Integral
+from numbers import Integral, Real
 from .pipeline import TestSettings
 from .mesh import MeshModel
-from .diagnostics import analyze_mesh, MeshDiagnostics
+from .drs import OPEN_ANGLE
+from .diagnostics import MeshDiagnostics
 
 
 @dataclass(slots=True)
@@ -16,105 +17,71 @@ class ReadinessReport:
     def can_run(self) -> bool:
         return not self.errors
 
-def validate_number(value: float, name: str, minimum: float | None = None, maximum: float | None = None) -> list[str]:
-    """
-    Validate a numeric simulation parameter.
-    """
-
-    errors = []
-
-    try:
-        value = float(value)
-    except (TypeError, ValueError, OverflowError):
+def validate_number(value, name, minimum=None, maximum=None):
+    if isinstance(value, bool) or not isinstance(value, Real):
         return [f"{name} must be a number."]
-
-    if not math.isfinite(value):
-        return [f"{name} must be finite."]
+    
+    try:
+        if not math.isfinite(value):
+            return [f"{name} must be finite."]
+    except OverflowError:
+        return [f"{name} is outside the numeric range."]
 
     if minimum is not None and value < minimum:
-        errors.append(
-            f"{name} must be >= {minimum}."
-        )
-
+        return [f"{name} must be >= {minimum}."]
     if maximum is not None and value > maximum:
-        errors.append(
-            f"{name} must be <= {maximum}."
-        )
-
-    return errors
+        return [f"{name} must be <= {maximum}."]
+    
+    return []
 
 def validate_settings(settings: TestSettings) -> ReadinessReport:
-    """
-        Validate the numerical and structural configuration
-        before AeroFlux starts a simulation.
-    """
-    from .atmosphere import (EARTH_RADIUS_M, MAX_GEOPOTENTIAL_ALTITUDE_M)
+    from .atmosphere import EARTH_RADIUS_M, MAX_GEOPOTENTIAL_ALTITUDE_M
+    from .refinement import TARGETS, locked_shape
+    from .potential import SHAPE
+    from .viscous import VISCOUS_SHAPE
 
     report = ReadinessReport()
+    limit = EARTH_RADIUS_M * MAX_GEOPOTENTIAL_ALTITUDE_M / (EARTH_RADIUS_M - MAX_GEOPOTENTIAL_ALTITUDE_M)
+    report.errors.extend(validate_number(settings.altitude, "Altitude", 0, limit))
+    report.errors.extend(validate_number(settings.angle_of_attack, "Angle of attack"))
+    report.errors.extend(validate_number(settings.sideslip, "Sideslip"))
+    report.errors.extend(validate_number(settings.turbulence, "Turbulence trail length", 0))
+    report.errors.extend(validate_number(settings.thermal_weight, "Thermal weight", 0))
+    report.errors.extend(validate_number(settings.drs_opening, "DRS opening", 0, OPEN_ANGLE))
 
-    numeric_rules = [
-        ("speed", "Airspeed", 0.0),
-        ("altitude", "Altitude", None),
-        ("angle_of_attack", "Angle of attack", None),
-        ("sideslip", "Sideslip", None),
-        ("turbulence", "Turbulence", 0.0),
-        ("thermal_weight", "Thermal weight", 0.0),
-    ]
+    for value, name in [(settings.speed, "Airspeed"), (settings.model_length, "Model length")]:
+        issues = validate_number(value, name)
+        if not issues and value <= 0:
+            issues.append(f"{name} must be greater than zero.")
+        report.errors.extend(issues)
 
-    max_geometric_altitude = (
-    EARTH_RADIUS_M * MAX_GEOPOTENTIAL_ALTITUDE_M
-        / (EARTH_RADIUS_M - MAX_GEOPOTENTIAL_ALTITUDE_M)
-    )
+    for value, name in [(settings.mesh_detail, "Mesh detail"), (settings.line_count, "Line count")]:
+        if isinstance(value, bool) or not isinstance(value, Integral) or value <= 0:
+            report.errors.append(f"{name} must be a positive integer.")
 
-    if (isinstance(settings.altitude, (int, float)) and math.isfinite(settings.altitude) and settings.altitude > max_geometric_altitude):
-        report.errors.append(
-            "Altitude exceeds the current ISA model range "
-            f"(maximum {max_geometric_altitude:.0f} m geometric altitude)."
-        )
+    if not isinstance(settings.grid_quality, str) or settings.grid_quality not in TARGETS:
+        report.errors.append("Select Fixed, Fast, Balanced or Precision flow grid.")
+    elif not isinstance(settings.grid_lock, str):
+        report.errors.append("Invalid grid lock.")
 
-    for attribute, label, minimum in numeric_rules:
-        value = getattr(settings, attribute)
+    else:
+        try:
+            locked_shape(settings, VISCOUS_SHAPE if settings.viscous is True else SHAPE)
+        except ValueError as exc:
+            report.errors.append(str(exc))
 
-        report.errors.extend(
-            validate_number(value, label, minimum=minimum)
-        )
-
-    # Model length must be strictly positive.
-    length_errors = validate_number(
-        settings.model_length,
-        "Model length"
-    )
-
-    report.errors.extend(length_errors)
-
-    if not length_errors and float(settings.model_length) <= 0:
-        report.errors.append(
-            "Model length must be greater than zero."
-        )
-
-    # These parameters are counts, not continuous numbers.
-    for attribute, label in [
-        ("mesh_detail", "Mesh detail"),
-        ("line_count", "Line count"),
-    ]:
-        value = getattr(settings, attribute)
-
-        if (
-            isinstance(value, bool)
-            or not isinstance(value, Integral)
-            or value <= 0
-        ):
-            report.errors.append(
-                f"{label} must be a positive integer."
-            )
-
+    if type(settings.memory_mib) is not int or not 128 <= settings.memory_mib <= 4096:
+        report.errors.append("Grid memory budget must be 128–4096 MiB.")
+    if isinstance(settings.line_count, Integral) and settings.line_count > 32:
+        report.errors.append("Line count cannot exceed 32 per side.")
+    if not isinstance(settings.compare_drs, bool):
+        report.errors.append("DRS comparison must be on or off.")
+    if not isinstance(settings.viscous, bool):
+        report.errors.append("Viscous mode must be on or off.")
+        
     return report
 
-def validate_geometry(model: MeshModel, diagnostics: MeshDiagnostics | None = None,) -> ReadinessReport:
-    """
-        Evaluate mesh readiness for simulation.
-    """
-
+def validate_geometry(model: MeshModel, diagnostics: MeshDiagnostics | None = None) -> ReadinessReport:
     report = ReadinessReport()
 
     if not isinstance(model, MeshModel):
@@ -122,13 +89,12 @@ def validate_geometry(model: MeshModel, diagnostics: MeshDiagnostics | None = No
         return report
 
     if diagnostics is None:
-        diagnostics = analyze_mesh(model)
+        diagnostics = model.diagnostics
 
     report.warnings.extend(diagnostics.warnings)
 
-    if diagnostics.connected_components > 1:
-        report.warnings.append(f"Mesh contains {diagnostics.connected_components} "
-            "disconnected components.")
+    if diagnostics.connected_components > 1 and model.flap_indices is None:
+        report.warnings.append(f"Mesh contains {diagnostics.connected_components} disconnected components.")
 
     return report
 
@@ -140,7 +106,3 @@ def check_readiness(model: MeshModel, settings: TestSettings, diagnostics: MeshD
         errors=settings_report.errors + geometry_report.errors,
         warnings=settings_report.warnings + geometry_report.warnings,
     )
-
-
-
-

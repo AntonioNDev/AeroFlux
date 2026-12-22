@@ -53,8 +53,7 @@ def integrate_pressure_forces(model: MeshModel, pressure_pa: np.ndarray, ambient
 def calculate_aerodynamic_loads(total_force_n: np.ndarray, flow_direction: np.ndarray, density_kg_m3: float, speed_mps:float,
                                 reference_area_m2: float, reference_up: np.ndarray | None = None) -> AerodynamicLoads:
     
-    """Project total force onto aerodynamic axes."""
-
+    """Project total force on aerodynamic axes."""
     force = np.asarray(total_force_n, dtype=float)
     flow = np.asarray(flow_direction, dtype=float)
 

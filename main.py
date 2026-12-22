@@ -1,5 +1,5 @@
 import sys
-from formulas.placeholder import PlaceholderSolver
+from formulas.prescribed_solver import PrescribedCpSolver
 
 def main() -> None:
     if sys.platform == "win32":
@@ -11,8 +11,7 @@ def main() -> None:
 
     from ui.app import App
 
-    App(solver=PlaceholderSolver()).mainloop()
-
+    App(solver=PrescribedCpSolver()).mainloop()
 
 if __name__ == "__main__":
     main()

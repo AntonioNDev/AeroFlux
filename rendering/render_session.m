@@ -1,14 +1,35 @@
 function render_session(matFile)
 % Interactive view of one run, opened from the Python side.
+
 d = load(matFile);
 
-fig = figure('Name', ['Wind tunnel - ' d.summary.model], 'NumberTitle', 'off', ...
-    'Color', [0.07 0.08 0.09], 'Position', [120 120 1000 700]);
-ax = axes(fig, 'Color', 'none', 'Position', [0.02 0.02 0.84 0.96]);
+notice = 'Validation status unknown (legacy export)';
+
+if isfield(d, 'provenance')
+    notice = [d.provenance.solver ' | ' d.provenance.notice];
+end
+
+fig = figure( ...
+    'Name', ['AeroFlux - ' d.summary.model ' | ' notice], ...
+    'NumberTitle', 'off', ...
+    'Color', [0.07 0.08 0.09], ...
+    'Position', [120 120 1000 700]);
+
+ax = axes(fig, ...
+    'Color', 'none', ...
+    'Position', [0.02 0.02 0.84 0.96]);
+
 hold(ax, 'on');
 
+annotation(fig, 'textbox', [0.30 0.93 0.66 0.06], ...
+    'String', notice, ...
+    'Interpreter', 'none', ...
+    'EdgeColor', 'none', ...
+    'Color', [1 0.75 0.35], ...
+    'FitBoxToText', 'off');
+
 fields = {'pressure', 'cp', 'wall_temperature'};
-labels = {'Pressure (Pa)', 'Cp', 'Wall temperature (K)'};
+labels = {'Pressure (Pa)', 'Cp', 'Estimated wall temperature (K)'};
 maps = {@parula, @cool, @hot};
 
 body = patch(ax, 'Faces', d.faces, 'Vertices', d.vertices, ...
@@ -47,6 +68,12 @@ end
         body.FaceVertexCData = d.(fields{idx});
         colormap(ax, maps{idx}(256));
         cb.Label.String = labels{idx};
-        clim(ax, [min(body.FaceVertexCData) max(body.FaceVertexCData) + eps]);
+        lo = min(body.FaceVertexCData);
+        hi = max(body.FaceVertexCData);
+        if hi == lo
+            lo = lo - 0.5;
+            hi = hi + 0.5;
+        end
+        clim(ax, [lo hi]);
     end
 end
